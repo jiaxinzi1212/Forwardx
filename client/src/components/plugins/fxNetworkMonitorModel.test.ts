@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoLayout, buildTopology, bundleTone, edgeTone, groupEdges, summarizeProbeRows, NODE_HEIGHT, NODE_WIDTH, type TopologyNode, type TopologyEdge } from "./fxNetworkMonitorModel";
+import { autoLayout, buildTopology, bundleSummaryLabel, bundleTone, edgeTone, groupEdges, summarizeProbeRows, NODE_HEIGHT, NODE_WIDTH, type TopologyNode, type TopologyEdge } from "./fxNetworkMonitorModel";
 
 const now = Date.parse("2026-12-07T09:00:00Z");
 const row = (minutes: number, latencyMs: number, probeCount = 5, probeSuccesses = 5) => ({recordedAt: new Date(now-minutes*60_000), latencyMs, probeCount, probeSuccesses});
