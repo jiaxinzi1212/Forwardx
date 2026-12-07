@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoLayout, buildTopology, bundleSummaryLabel, bundleTone, edgeTone, groupEdges, summarizeProbeRows, NODE_HEIGHT, NODE_WIDTH, type TopologyNode, type TopologyEdge } from "./fxNetworkMonitorModel";
+import { autoLayout, buildTopology, bundleSummaryLabel, bundleTone, directionSummaryLabel, directionTone, edgeTone, groupEdges, parseNodeAliases, representativeProbe, summarizeProbeRows, NODE_HEIGHT, NODE_WIDTH, type TopologyNode, type TopologyEdge } from "./fxNetworkMonitorModel";
 
 const now = Date.parse("2026-12-07T09:00:00Z");
 const row = (minutes: number, latencyMs: number, probeCount = 5, probeSuccesses = 5) => ({recordedAt: new Date(now-minutes*60_000), latencyMs, probeCount, probeSuccesses});
@@ -64,4 +64,43 @@ test("bundled link label never presents one rule's latency as all rules", () => 
   assert.equal(bundleSummaryLabel(freshBundle),"2 规则 · TCP 近期探测 1/2");
   const emptyBundle = groupEdges([{...base,metrics:[]},noData])[0];
   assert.equal(bundleSummaryLabel(emptyBundle),"2 规则 · 暂无探测");
+});
+
+test("direction monitoring uses one representative port without certifying other rules", () => {
+  const hosts=[{id:1,name:"Source",ip:"192.0.2.1"},{id:2,name:"Destination",ip:"192.0.2.2"}];
+  const aliases=parseNodeAliases("Destination | destination.example.test | 192.0.2.2");
+  const rules=[{id:1,hostId:1,targetIp:"destination.example.test",targetPort:443,protocol:"tcp"},{id:2,hostId:1,targetIp:"192.0.2.2",targetPort:8443,protocol:"tcp"}];
+  const services=[{id:10,name:"TCP",method:"tcping",targetIp:"destination.example.test",targetPort:443,isEnabled:true,hostScope:"specific",hostIds:[1]},
+    {id:11,name:"Ping",method:"ping",targetIp:"192.0.2.2",isEnabled:true,hostScope:"specific",hostIds:[1]},
+    {id:12,name:"Wrong source",method:"tcping",targetIp:"192.0.2.2",targetPort:8443,isEnabled:true,hostScope:"specific",hostIds:[2]},
+    {id:13,name:"Disabled",method:"tcping",targetIp:"192.0.2.2",targetPort:8443,isEnabled:false,hostScope:"all"}];
+  const result=buildTopology(hosts,rules,[],services,[{...row(1,40),serviceId:10,hostId:1},{...row(1,35),serviceId:11,hostId:1},{...row(1,1),serviceId:12,hostId:2}],now,1,aliases);
+  const bundle=groupEdges(result.edges,result.directionProbes)[0];
+  assert.equal(groupEdges(result.edges,result.directionProbes).length,1);
+  assert.equal(bundle.targetId,"host:2");
+  assert.equal(bundle.probes.length,2);
+  assert.equal(directionSummaryLabel(bundle),"TCP 40 ms · Ping 35 ms");
+  assert.equal(directionTone(bundle),"normal");
+  assert.equal(result.edges[1].metrics.some(metric=>metric.method==="tcping"),false);
+  assert.equal(bundleTone(bundle),"unknown");
+});
+
+test("direction health distinguishes stale, ICMP-only, and multiple TCP services", () => {
+  const tcp = summarizeProbeRows([row(1,40)],"tcping",10,now)!;
+  const fail = summarizeProbeRows([row(1,0,5,0)],"tcping",10,now)!;
+  const stale = summarizeProbeRows([row(20,40)],"tcping",10,now)!;
+  const ping = summarizeProbeRows([row(1,35)],"ping",10,now)!;
+  const bundle=groupEdges([base])[0];
+  const probe=(id:number,method:"tcping"|"ping",metric:typeof tcp)=>({serviceId:id,name:String(id),method,metric});
+  assert.equal(directionTone({...bundle,probes:[probe(1,"ping",ping)]}),"unknown");
+  assert.equal(directionTone({...bundle,probes:[probe(1,"tcping",stale)]}),"unknown");
+  assert.equal(directionSummaryLabel({...bundle,probes:[probe(1,"tcping",stale)]}),"TCP 历史 40 ms · Ping —");
+  const combined={...bundle,probes:[probe(1,"tcping",tcp),probe(2,"tcping",fail)]};
+  assert.equal(directionTone(combined),"critical");
+  assert.equal(representativeProbe(combined,"tcping")?.serviceId,2);
+});
+
+test("alias configuration rejects ambiguous duplicate addresses",()=>{
+  assert.throws(()=>parseNodeAliases("A | a.example.test\nB | a.example.test"),/重复/);
+  assert.equal(parseNodeAliases("A | a.example.test | 192.0.2.1")[0].addresses.length,2);
 });

@@ -68,12 +68,35 @@ function hostAddresses(host: any): string[] {
   return Array.from(new Set(values.map(normalizeAddress).filter(Boolean)));
 }
 
-function canonicalTarget(value: unknown) {
-  const address = normalizeAddress(value);
-  if (address === "fhc.2635144.xyz" || address === "198.134.25.8") return "external:phoenix";
-  if (address === "sg.2635144.xyz" || address === "82.109.96.25") return "host:11";
-  return address;
+export type NodeAlias = { name: string; addresses: string[] };
+
+// Each line describes an explicit user-supplied identity. Never infer identity
+// merely from a matching name or latency, and never hard-code installation IPs.
+export function parseNodeAliases(value: string): NodeAlias[] {
+  const used = new Set<string>();
+  const lines = value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length > 100) throw new Error("最多配置 100 组节点别名");
+  return lines.map((line, index) => {
+    const [name, ...parts] = line.split("|").map(part => part.trim());
+    const addresses = [...new Set(parts.map(normalizeAddress).filter(Boolean))];
+    if (!name || name.length > 80 || !addresses.length || addresses.length > 20 ||
+        addresses.some(address => address.length > 253 || /\s/.test(address))) {
+      throw new Error("第 " + (index + 1) + " 行格式错误：名称 | 地址1 | 地址2");
+    }
+    for (const address of addresses) {
+      if (used.has(address)) throw new Error("地址重复配置：" + address);
+      used.add(address);
+    }
+    return { name, addresses };
+  });
 }
+
+export type DirectionProbe = {
+  serviceId: number;
+  name: string;
+  method: "tcping" | "ping";
+  metric: ProbeMetric | null;
+};
 
 export function hostOnline(host: any): boolean | null {
   if (host?.isOnline === true || host?.online === true || text(host?.status).toLowerCase() === "online") return true;
@@ -108,7 +131,7 @@ export function summarizeProbeRows(rows: any[], method: ProbeMetric["method"], i
   };
 }
 
-export function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[], series: any[], now = Date.now(), rangeHours = 1) {
+export function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[], series: any[], now = Date.now(), rangeHours = 1, aliases: NodeAlias[] = []) {
   const nodes = new Map<string, TopologyNode>();
   const groupById = new Map(groups.map((group) => [number(group.id), group]));
   const seriesByServiceHost = new Map<string, any[]>();
@@ -135,30 +158,44 @@ export function buildTopology(hosts: any[], rules: any[], groups: any[], service
     return id;
   };
 
-  const ensureTarget = (rawTarget: unknown): string => {
+  const resolveTarget = (rawTarget: unknown) => {
     const target = normalizeAddress(rawTarget);
-    const canonical = canonicalTarget(target);
-    if (canonical === "external:phoenix") {
-      if (!nodes.has(canonical)) nodes.set(canonical, {
-        id: canonical, name: "凤凰城", address: "fhc.2635144.xyz", kind: "external", online: null, role: "target",
-      });
-      return canonical;
-    }
-    if (canonical === "host:11") {
-      const host = hosts.find((item) => number(item.id) === 11);
-      if (host) return ensureHost(11);
-      if (!nodes.has(canonical)) nodes.set(canonical, {
-        id: canonical, name: "新加坡 Data", address: "sg.2635144.xyz", kind: "external", online: null, role: "target",
-      });
-      return canonical;
-    }
-    const matchingHost = hosts.find((host) => hostAddresses(host).includes(target));
-    if (matchingHost) return ensureHost(number(matchingHost.id));
-    const id = "external:" + (target || "unknown");
-    if (!nodes.has(id)) nodes.set(id, {
-      id, name: target || "未知目标", address: target || "目标地址未配置", kind: "external", online: null, role: "target",
+    const alias = aliases.find(item => item.addresses.includes(target));
+    const addresses = alias?.addresses || [target];
+    const matches = hosts.filter(host => hostAddresses(host).some(address => addresses.includes(address)));
+    // Do not collapse ambiguous aliases across distinct managed hosts.
+    const exact = hosts.filter(host => hostAddresses(host).includes(target));
+    const match = matches.length === 1 ? matches[0] : exact.length === 1 ? exact[0] : undefined;
+    if (match) return { id: "host:" + number(match.id), hostId: number(match.id), name: text(match.name), address: target };
+    const useAlias = alias && matches.length === 0;
+    const address = useAlias ? alias.addresses[0] : target;
+    return { id: "external:" + (address || "unknown"), hostId: null, name: useAlias ? alias.name : target || "未知目标", address };
+  };
+
+  const ensureTarget = (rawTarget: unknown): string => {
+    const resolved = resolveTarget(rawTarget);
+    if (resolved.hostId !== null) return ensureHost(resolved.hostId);
+    if (!nodes.has(resolved.id)) nodes.set(resolved.id, {
+      id: resolved.id, name: resolved.name, address: resolved.address || "目标地址未配置",
+      kind: "external", online: null, role: "target",
     });
-    return id;
+    return resolved.id;
+  };
+
+  const getProbeMetric = (service: any, hostId: number): ProbeMetric | null => {
+    const rows = seriesByServiceHost.get(number(service.id) + ":" + hostId) || [];
+    const latest = number(service.latest?.hostId) === hostId ? service.latest : undefined;
+    const latestAt = latest?.recordedAt == null ? NaN : new Date(latest.recordedAt).getTime();
+    const inWindow = Number.isFinite(latestAt) && latestAt >= now - rangeHours * 3600_000 && latestAt <= now + 30_000;
+    return summarizeProbeRows(rows.length ? rows : inWindow ? [latest] : [], service.method === "ping" ? "ping" : "tcping", number(service.intervalSeconds) || 10, now, latest);
+  };
+
+  const serviceMatches = (service: any, hostId: number, targetId: string) => {
+    if (service.isEnabled === false || (service.method !== "ping" && service.method !== "tcping")) return false;
+    if (!normalizeAddress(service.targetIp) || resolveTarget(service.targetIp).id !== targetId) return false;
+    if (service.hostScope === "specific" && (!Array.isArray(service.hostIds) || !service.hostIds.map(Number).includes(hostId))) return false;
+    if (service.hostScope === "exclude" && Array.isArray(service.excludeHostIds) && service.excludeHostIds.map(Number).includes(hostId)) return false;
+    return true;
   };
 
   for (const host of hosts) ensureHost(number(host.id));
@@ -182,18 +219,9 @@ export function buildTopology(hosts: any[], rules: any[], groups: any[], service
       const sourceId = ensureHost(source.hostId);
       const metrics: ProbeMetric[] = [];
       for (const service of services) {
-        if (service.isEnabled === false) continue;
-        const serviceTarget = normalizeAddress(service.targetIp);
-        if (canonicalTarget(serviceTarget) !== canonicalTarget(targetIp)) continue;
-        if (service.hostScope === "specific" && Array.isArray(service.hostIds) && !service.hostIds.map(Number).includes(source.hostId)) continue;
-        if (service.hostScope === "exclude" && Array.isArray(service.excludeHostIds) && service.excludeHostIds.map(Number).includes(source.hostId)) continue;
+        if (!serviceMatches(service, source.hostId, targetId)) continue;
         if (service.method === "tcping" && number(service.targetPort) !== number(rule.targetPort)) continue;
-        if (service.method !== "ping" && service.method !== "tcping") continue;
-        const rows = seriesByServiceHost.get(number(service.id) + ":" + source.hostId) || [];
-        const latest = number(service.latest?.hostId) === source.hostId ? service.latest : undefined;
-        const latestAt = latest?.recordedAt == null ? NaN : new Date(latest.recordedAt).getTime();
-        const inWindow = Number.isFinite(latestAt) && latestAt >= now - rangeHours * 3600_000 && latestAt <= now + 30_000;
-        const metric = summarizeProbeRows(rows.length ? rows : inWindow ? [latest] : [], service.method === "ping" ? "ping" : "tcping", number(service.intervalSeconds) || 10, now, latest);
+        const metric = getProbeMetric(service, source.hostId);
         if (metric && !metrics.some((item) => item.method === metric?.method)) metrics.push(metric);
       }
 
@@ -215,6 +243,24 @@ export function buildTopology(hosts: any[], rules: any[], groups: any[], service
       });
     }
   }
+  // Direction probes intentionally match source + target, not business port.
+  // Keep rule-specific metrics separate; a representative TCP probe never
+  // certifies other ports or UDP. Compute once per direction.
+  const directionProbes = new Map<string, DirectionProbe[]>();
+  for (const edge of edges) {
+    const key = edge.sourceId + "→" + edge.targetId;
+    if (!edge.enabled || directionProbes.has(key)) continue;
+    const hostId = nodes.get(edge.sourceId)?.hostId;
+    if (!hostId) continue;
+    directionProbes.set(key, services.filter(service => serviceMatches(service, hostId, edge.targetId))
+      .map(service => ({
+        serviceId: number(service.id),
+        name: text(service.name) || (service.method === "ping" ? "ICMP" : "TCPing"),
+        method: service.method === "ping" ? "ping" as const : "tcping" as const,
+        metric: getProbeMetric(service, hostId),
+      })));
+  }
+
   const inCount = new Map<string, number>();
   const outCount = new Map<string, number>();
   for (const edge of edges) {
@@ -230,11 +276,13 @@ export function buildTopology(hosts: any[], rules: any[], groups: any[], service
       : "unlinked";
     if (node.kind === "external" && incoming > 0) {
       const targetEdges = edges.filter((edge) => edge.targetId === node.id);
-      const recentMetrics = targetEdges.filter(edge => edge.enabled).flatMap(edge => edge.metrics).filter(metric => metric.fresh && metric.recentCount > 0);
+      const keys = new Set(targetEdges.filter(edge => edge.enabled).map(edge => edge.sourceId + "→" + edge.targetId));
+      const recentMetrics = [...keys].flatMap(key => directionProbes.get(key) || []).map(probe => probe.metric)
+        .filter((metric): metric is ProbeMetric => !!metric?.fresh && metric.recentCount > 0);
       node.online = recentMetrics.some(metric => metric.recentSuccesses > 0) ? true : null;
     }
   }
-  return { nodes: Array.from(nodes.values()), edges };
+  return { nodes: Array.from(nodes.values()), edges, directionProbes };
 }
 
 export function autoLayout(nodes: TopologyNode[], edges: TopologyEdge[]) {
@@ -266,14 +314,14 @@ export function autoLayout(nodes: TopologyNode[], edges: TopologyEdge[]) {
   return { positions, height, unlinkedY, unlinkedCount: unlinked.length, hasRelays: relays.length > 0 };
 }
 
-export type LinkBundle = { id: string; sourceId: string; targetId: string; rules: TopologyEdge[] };
-export function groupEdges(edges: TopologyEdge[]): LinkBundle[] {
+export type LinkBundle = { id: string; sourceId: string; targetId: string; rules: TopologyEdge[]; probes: DirectionProbe[] };
+export function groupEdges(edges: TopologyEdge[], probes: Map<string, DirectionProbe[]> = new Map()): LinkBundle[] {
   const groups = new Map<string, LinkBundle>();
   for (const edge of edges) {
     const id = edge.sourceId + "→" + edge.targetId;
     let bundle = groups.get(id);
     if (!bundle) {
-      bundle = { id, sourceId: edge.sourceId, targetId: edge.targetId, rules: [] };
+      bundle = { id, sourceId: edge.sourceId, targetId: edge.targetId, rules: [], probes: probes.get(id) || [] };
       groups.set(id, bundle);
     }
     bundle.rules.push(edge);
@@ -333,6 +381,44 @@ export function bundleSummaryLabel(bundle: LinkBundle): string {
   return bundle.rules.length + " 规则 · 暂无探测";
 }
 
+function recentRate(metric: ProbeMetric | null | undefined): number | null {
+  return metric?.fresh && metric.recentCount > 0 ? (metric.recentCount - metric.recentSuccesses) / metric.recentCount : null;
+}
+
+// If multiple services exist for one method, expose the worst recent
+// failure rate rather than silently choosing a successful sample.
+export function representativeProbe(bundle: LinkBundle, method: DirectionProbe["method"]): DirectionProbe | undefined {
+  return bundle.probes.filter(probe => probe.method === method).sort((a, b) => {
+    const ar = recentRate(a.metric), br = recentRate(b.metric);
+    if (ar !== null && br === null) return -1;
+    if (ar === null && br !== null) return 1;
+    return (br ?? -1) - (ar ?? -1) || (b.metric?.recordedAt ?? 0) - (a.metric?.recordedAt ?? 0) || a.serviceId - b.serviceId;
+  })[0];
+}
+
+export function directionTone(bundle: LinkBundle) {
+  if (!bundle.rules.some(rule => rule.enabled)) return "disabled";
+  const tcp = recentRate(representativeProbe(bundle, "tcping")?.metric);
+  const ping = recentRate(representativeProbe(bundle, "ping")?.metric);
+  if (tcp !== null && tcp >= 0.1) return "critical";
+  if ((tcp !== null && tcp >= 0.01) || (ping !== null && ping >= 0.01)) return "warning";
+  // ICMP success alone does not prove a TCP service is reachable.
+  return tcp !== null ? "normal" : "unknown";
+}
+
+export function directionSummaryLabel(bundle: LinkBundle): string {
+  if (!bundle.rules.some(rule => rule.enabled)) return "已停用";
+  if (!bundle.probes.length) return "暂无探测";
+  const display = (method: DirectionProbe["method"], label: string) => {
+    const probe = representativeProbe(bundle, method);
+    const metric = probe?.metric;
+    return label + " " + (metric && metric.probeCount > 0
+      ? (recentRate(metric) === null ? "历史 " : "") + formatMetric(metric)
+      : probe ? "待采样" : "—");
+  };
+  return display("tcping", "TCP") + " · " + display("ping", "Ping");
+}
+
 export function toneColor(tone: string) {
   if (tone === "critical") return "#ef4444";
   if (tone === "warning") return "#f59e0b";
@@ -343,7 +429,7 @@ export function toneColor(tone: string) {
 
 export function formatMetric(metric?: ProbeMetric) {
   if (!metric) return "暂无探测";
-  if (metric.latencyMs === null) return metric.probeCount > 0 ? "探测失败" : "等待采样";
+  if (metric.latencyMs === null) return metric.probeCount > 0 ? (metric.probeSuccesses > 0 ? "无延迟值" : "探测失败") : "等待采样";
   return Math.round(metric.latencyMs) + " ms";
 }
 

@@ -8,15 +8,56 @@ import { cn } from "@/lib/utils";
 
 import { useEffect } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { autoLayout, buildTopology, bundleSummaryLabel, bundleTone, edgeTone, formatDate, formatMetric, groupEdges, hostOnline, number, preferredRule, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type ProbeMetric } from "./fxNetworkMonitorModel";
+import { autoLayout, buildTopology, directionSummaryLabel, directionTone, formatDate, formatMetric, groupEdges, hostOnline, number, parseNodeAliases, representativeProbe, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
+
+const ALIAS_KEY = "fx-network-monitor.aliases.v1";
+const POSITION_KEY = "fx-network-monitor.positions.v1";
+type Positions = Record<string, { x: number; y: number }>;
+function storedText(key: string) {
+  try { return window.localStorage.getItem(key) || ""; } catch { return ""; }
+}
+function storedAliases() {
+  try { return parseNodeAliases(storedText(ALIAS_KEY)); } catch { return []; }
+}
+function storedPositions(): Positions {
+  try {
+    const parsed = JSON.parse(storedText(POSITION_KEY) || "{}");
+    return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, {x:number;y:number}] => {
+      const point = entry[1] as any;
+      return !!point && Number.isFinite(point.x) && Number.isFinite(point.y);
+    }));
+  } catch { return {}; }
+}
 
 export default function FxNetworkMonitorPage() {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const [rangeHours, setRangeHours] = useState(1);
   const [filter, setFilter] = useState<"all" | "warning" | "unknown">("all");
-  const [selectedEdgeId, setSelectedEdgeId] = useState("");
+  const [selectedBundleId, setSelectedBundleId] = useState("");
   const [selectedNodeId, setSelectedNodeId] = useState("");
-  const [manualPositions, setManualPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [manualPositions, setManualPositions] = useState<Positions>(storedPositions);
+  const [aliases, setAliases] = useState<NodeAlias[]>(storedAliases);
+  const [aliasDraft, setAliasDraft] = useState(() => storedText(ALIAS_KEY));
+  const [aliasMessage, setAliasMessage] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try { window.localStorage.setItem(POSITION_KEY, JSON.stringify(manualPositions)); } catch { /* browser storage unavailable */ }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [manualPositions]);
+  const saveAliases = () => {
+    try {
+      const parsed = parseNodeAliases(aliasDraft);
+      setAliases(parsed);
+      setSelectedBundleId("");
+      setSelectedNodeId("");
+      setManualPositions({});
+      try {
+        window.localStorage.setItem(ALIAS_KEY, aliasDraft);
+        setAliasMessage("已保存到当前浏览器");
+      } catch { setAliasMessage("已应用，但浏览器禁止持久化存储"); }
+    } catch (error) { setAliasMessage(error instanceof Error ? error.message : "配置格式错误"); }
+  };
   const [zoom, setZoom] = useState(1);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 10_000); return () => window.clearInterval(timer); }, []);
@@ -37,26 +78,33 @@ export default function FxNetworkMonitorPage() {
   const groups = (groupsQuery.data || []) as any[];
   const series = (seriesQuery.data || []) as any[];
   const topology = useMemo(
-    () => buildTopology(hosts, rules, groups, services, series, now, rangeHours),
-    [hosts, rules, groups, services, series, now, rangeHours],
+    () => buildTopology(hosts, rules, groups, services, series, now, rangeHours, aliases),
+    [hosts, rules, groups, services, series, now, rangeHours, aliases],
   );
   const layout = useMemo(() => autoLayout(topology.nodes, topology.edges), [topology.nodes, topology.edges]);
-  const positions = useMemo(() => ({ ...layout.positions, ...manualPositions }), [layout, manualPositions]);
-  const bundles = useMemo(() => groupEdges(topology.edges), [topology.edges]);
+  const positions = useMemo(() => {
+    const result = { ...layout.positions };
+    for (const [id, point] of Object.entries(manualPositions)) {
+      if (!Object.prototype.hasOwnProperty.call(result, id)) continue;
+      result[id] = { x: Math.max(8, Math.min(WIDTH - NODE_WIDTH - 8, point.x)),
+        y: Math.max(8, Math.min(layout.height - NODE_HEIGHT - 8, point.y)) };
+    }
+    return result;
+  }, [layout, manualPositions]);
+  const bundles = useMemo(() => groupEdges(topology.edges, topology.directionProbes), [topology.edges, topology.directionProbes]);
   const edges = bundles.filter(bundle => {
-    const tone = bundleTone(bundle);
+    const tone = directionTone(bundle);
     if (filter === "warning") return tone === "warning" || tone === "critical";
     if (filter === "unknown") return tone === "unknown";
     return true;
   });
-  const selectedEdge = topology.edges.find((edge) => edge.id === selectedEdgeId) || null;
   const selectedNode = topology.nodes.find((node) => node.id === selectedNodeId) || null;
-  const selectedBundle = bundles.find(bundle => bundle.rules.some(rule => rule.id === selectedEdgeId));
+  const selectedBundle = bundles.find(bundle => bundle.id === selectedBundleId);
   const onlineHosts = hosts.filter((host) => hostOnline(host) === true).length;
   const activeRules = rules.filter((rule) => rule.isEnabled !== false).length;
-  const abnormalEdges = bundles.filter(bundle => ["warning", "critical"].includes(bundleTone(bundle))).length;
-  const probedEdges = bundles.filter(bundle => bundle.rules.some(rule => rule.metrics.length > 0)).length;
-  const unknownEdges = bundles.filter(bundle => bundleTone(bundle) === "unknown").length;
+  const abnormalEdges = bundles.filter(bundle => ["warning", "critical"].includes(directionTone(bundle))).length;
+  const probedEdges = bundles.filter(bundle => bundle.probes.some(probe => (probe.metric?.probeCount ?? 0) > 0)).length;
+  const unknownEdges = bundles.filter(bundle => directionTone(bundle) === "unknown").length;
   const hasProbeError = servicesQuery.isError || seriesQuery.isError;
   const isLoading = hostsQuery.isLoading || rulesQuery.isLoading || groupsQuery.isLoading;
   const hasError = hostsQuery.isError || rulesQuery.isError || groupsQuery.isError;
@@ -93,7 +141,7 @@ export default function FxNetworkMonitorPage() {
         <span>最大：{metric?.maxLatencyMs == null ? "-" : metric.maxLatencyMs + " ms"}</span>
       </div>
       <p className="mt-2 text-[11px] text-muted-foreground">最近采样：{formatDate(metric?.recordedAt)}</p>
-      <p className="mt-1 text-[11px] text-muted-foreground">数据状态：{metric?.fresh ? "近期有上报" : metric ? "历史 / 已过期" : "暂无数据"} · 所选时间范围平均值</p>
+      <p className="mt-1 text-[11px] text-muted-foreground">数据状态：{metric?.fresh && metric.recentCount > 0 ? "近期有上报" : metric ? "历史 / 已过期" : "暂无数据"} · 所选时间范围平均值</p>
       {!!metric?.points.length && <div className="mt-3 h-36 min-w-0"><ResponsiveContainer width="100%" height="100%"><LineChart data={metric.points}><CartesianGrid stroke="var(--border)" strokeDasharray="3 3" /><XAxis dataKey="at" type="number" domain={["dataMin", "dataMax"]} tick={{ fontSize: 10 }} tickFormatter={value => new Date(Number(value)).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} /><YAxis width={44} tick={{fontSize: 10}} unit="ms" domain={[0, "auto"]}/><Tooltip labelFormatter={value => formatDate(Number(value))} /><Line type="linear" dataKey="latencyMs" name={method === "ping" ? "ICMP (ms)" : "TCP (ms)"} stroke={method === "ping" ? "#0284c7" : "#0d9488"} strokeWidth={2} dot={metric.points.length === 1} connectNulls={false} isAnimationActive={false} /></LineChart></ResponsiveContainer></div>}
     </div>
   );
@@ -105,9 +153,9 @@ export default function FxNetworkMonitorPage() {
           <div className="flex items-center gap-2">
             <Network className="h-5 w-5 text-primary" />
             <h2 className="text-xl font-semibold tracking-tight">FX Network Monitor</h2>
-            <Badge variant="outline">v0.2.0 · UI 修订 1</Badge>
+            <Badge variant="outline">v0.2.0 · UI 修订 2</Badge>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">基于 ForwardX 原生数据 · 主机在线、TCP 可达性与历史延迟分别展示。</p>
+          <p className="mt-1 text-sm text-muted-foreground">按 VPS 方向监控 · 代表性 TCP 探测与 ICMP 分开统计，不代表全部业务端口可用。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setManualPositions({})}><Maximize2 className="mr-1.5 h-4 w-4" />自动布局</Button>
@@ -118,15 +166,21 @@ export default function FxNetworkMonitorPage() {
       </div>
 
       <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-lg border border-border bg-card/70 px-4 py-2 text-sm">
-        <span>主机 <b>{onlineHosts}/{hosts.length}</b> 在线</span><span>启用规则 <b>{activeRules}/{rules.length}</b></span><span>物理方向 <b>{bundles.length}</b></span><span>窗口内有样本 <b>{probedEdges}</b></span><span className={abnormalEdges ? "text-destructive" : ""}>失败告警 <b>{abnormalEdges}</b></span><span className="text-muted-foreground">状态未知 <b>{unknownEdges}</b></span>
+        <span>主机 <b>{onlineHosts}/{hosts.length}</b> 在线</span><span>启用规则 <b>{activeRules}/{rules.length}</b></span><span>监控方向 <b>{bundles.length}</b></span><span>窗口内有样本 <b>{probedEdges}</b></span><span className={abnormalEdges ? "text-destructive" : ""}>失败告警 <b>{abnormalEdges}</b></span><span className="text-muted-foreground">状态未知 <b>{unknownEdges}</b></span>
       </div>
       {hasProbeError && <p className="rounded border border-amber-500/50 p-2 text-sm">探测 API 请求失败，当前探测状态不能作为实时结果。</p>}
+      <details className="rounded-lg border border-border bg-card/60 px-4 py-2 text-sm">
+        <summary className="cursor-pointer font-medium">节点别名映射（{aliases.length} 组）</summary>
+        <p className="mt-2 text-xs text-muted-foreground">将同一 VPS 的域名和 IP 合并为一个节点。每行：显示名称 | 地址1 | 地址2。仅保存在当前浏览器，不写入 ForwardX 或 VPS。</p>
+        <textarea className="mt-2 w-full rounded-md border border-border bg-background p-2 font-mono text-sm" rows={3} value={aliasDraft} onChange={event => setAliasDraft(event.target.value)} placeholder="落地A | a.example.test | 192.0.2.10"/>
+        <div className="mt-2 flex items-center gap-3"><Button variant="outline" size="sm" onClick={saveAliases}>应用并保存</Button><span className="text-xs text-muted-foreground">{aliasMessage}</span></div>
+      </details>
 
       <Card className="overflow-hidden border-border/50 bg-card/70">
         <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0 border-b border-border/40 px-4 py-3">
           <div>
             <CardTitle className="flex items-center gap-2 text-base"><Route className="h-4 w-4" />网络拓扑</CardTitle>
-            <p className="mt-1 text-xs text-muted-foreground">拖动节点调整位置 · 点击连线查看探测详情</p>
+            <p className="mt-1 text-xs text-muted-foreground">拖动节点自动保存到当前浏览器 · 点击连线查看方向探测详情</p>
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {([{ value: "all", label: "全部链路" }, { value: "warning", label: "告警 / 异常" }, { value: "unknown", label: "暂无探测" }] as const).map((item) => (
@@ -175,20 +229,19 @@ export default function FxNetworkMonitorPage() {
                   const bend = Math.max(70, Math.abs(x2 - x1) * 0.42);
                   const direction = forward ? 1 : -1;
                   const path = "M " + x1 + " " + y1 + " C " + (x1 + direction * bend) + " " + y1 + ", " + (x2 - direction * bend) + " " + y2 + ", " + x2 + " " + y2;
-                  const color = toneColor(bundleTone(bundle));
-                  const active = bundle.rules.some(rule => rule.id === selectedEdgeId);
+                  const color = toneColor(directionTone(bundle));
+                  const active = bundle.id === selectedBundleId;
                   const t = Math.min(0.45, Math.max(0.18, 145 / Math.max(1, Math.abs(x2 - x1))));
                   const midX = (1-t)**3*x1 + 3*(1-t)**2*t*(x1+direction*bend) + 3*(1-t)*t*t*(x2-direction*bend) + t**3*x2;
                   const midY = y1 + (y2-y1)*(3*t*t-2*t*t*t) + (i-(sameSource.length-1)/2)*18;
-                  const rule = preferredRule(bundle);
-                  const label = bundleSummaryLabel(bundle);
-                  const select = () => { setSelectedEdgeId(rule.id); setSelectedNodeId(""); };
+                  const label = directionSummaryLabel(bundle);
+                  const select = () => { setSelectedBundleId(bundle.id); setSelectedNodeId(""); };
                   return <g key={bundle.id} role="button" tabIndex={0} aria-label={label} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") {event.preventDefault(); select();} }}>
-                    <title>{bundle.rules.map(item => { const metric = item.metrics.find(value => value.method === "tcping" && value.probeCount > 0) || item.metrics.find(value => value.method === "ping" && value.probeCount > 0); return item.name + " (" + item.sourcePort + " → " + item.targetPort + "): " + (metric ? (metric.fresh ? "近期 " : "历史 ") + (metric.method === "ping" ? "ICMP " : "TCP ") + formatMetric(metric) : "暂无探测"); }).join("\n")}</title>
+                    <title>{label + "\n" + bundle.rules.map(item => item.name).join("\n")}</title>
                     <path d={path} fill="none" stroke="transparent" strokeWidth="18" className="cursor-pointer" onClick={select}/>
-                    <path d={path} fill="none" stroke={color} strokeWidth={active ? 4 : 2.3} strokeDasharray={bundleTone(bundle) === "unknown" || bundleTone(bundle) === "disabled" ? "6 5" : undefined} markerEnd="url(#fx-topology-arrow)" pointerEvents="none"/>
+                    <path d={path} fill="none" stroke={color} strokeWidth={active ? 4 : 2.3} strokeDasharray={directionTone(bundle) === "unknown" || directionTone(bundle) === "disabled" ? "6 5" : undefined} markerEnd="url(#fx-topology-arrow)" pointerEvents="none"/>
                     <g className="cursor-pointer" onClick={select}>
-                      <rect x={midX - 115} y={midY - 15} width="230" height="30" rx="10" fill="var(--card)" stroke={color} strokeOpacity="0.85"/>
+                      <rect x={midX - 137} y={midY - 15} width="274" height="30" rx="10" fill="var(--card)" stroke={color} strokeOpacity="0.85"/>
                       <text x={midX} y={midY + 4} textAnchor="middle" fontSize="13" fontWeight="500" fill="var(--foreground)">{label}</text>
                     </g>
                   </g>;
@@ -219,7 +272,7 @@ export default function FxNetworkMonitorPage() {
                       }}
                       onPointerUp={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
                       onPointerCancel={(event) => { if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }}
-                      onClick={() => { setSelectedNodeId(node.id); setSelectedEdgeId(""); }}
+                      onClick={() => { setSelectedNodeId(node.id); setSelectedBundleId(""); }}
                     >
                       <rect width={NODE_WIDTH} height={NODE_HEIGHT} rx="14" fill="var(--card)" stroke={active ? "var(--primary)" : "var(--border)"} strokeWidth={active ? 2.5 : 1.2} />
                       <title>{node.name + "\n" + node.address}</title>
@@ -237,36 +290,39 @@ export default function FxNetworkMonitorPage() {
             )}
           </div>
           <div className="flex flex-wrap items-center gap-4 border-t border-border/40 px-4 py-3 text-xs text-muted-foreground">
-            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />TCP 近期成功</span>
-            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />TCP 失败率 ≥1%</span>
+            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />代表性 TCP 近期成功</span>
+            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />TCP 失败或 ICMP 丢包 ≥1%</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-500" />TCP 失败率 ≥10%</span>
-            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-slate-400" />未知 / 部分未测 / 已停用</span>
+            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-slate-400" />未探测 / 已过期 / 已停用</span>
             <span className="ml-auto">延迟仅展示 · 不以统一延迟阈值判故障</span>
           </div>
         </CardContent>
       </Card>
 
-      {selectedEdge && (
-        <Card className="border-primary/25 bg-card/80">
+      {selectedBundle && (() => {
+        const tcp = representativeProbe(selectedBundle, "tcping");
+        const ping = representativeProbe(selectedBundle, "ping");
+        const tone = directionTone(selectedBundle);
+        const sourceName = topology.nodes.find(node => node.id === selectedBundle.sourceId)?.name || "未知来源";
+        const targetName = topology.nodes.find(node => node.id === selectedBundle.targetId)?.name || "未知目标";
+        return <Card className="border-primary/25 bg-card/80">
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-            <CardTitle className="text-base">{selectedEdge.name}</CardTitle>
-            <Badge variant="outline" className={cn(edgeTone(selectedEdge) === "critical" && "border-destructive/40 text-destructive", edgeTone(selectedEdge) === "warning" && "border-amber-500/40 text-amber-600", edgeTone(selectedEdge) === "normal" && "border-emerald-500/40 text-emerald-600")}>{edgeTone(selectedEdge) === "normal" ? "TCP 探测成功" : edgeTone(selectedEdge) === "warning" ? "TCP 失败告警" : edgeTone(selectedEdge) === "critical" ? "TCP 失败异常" : edgeTone(selectedEdge) === "disabled" ? "已停用" : "状态未知 / 未测 / 数据过期"}</Badge>
+            <CardTitle className="text-base">{sourceName} → {targetName}</CardTitle>
+            <Badge variant="outline" className={cn(tone === "critical" && "border-destructive/40 text-destructive", tone === "warning" && "border-amber-500/40 text-amber-600", tone === "normal" && "border-emerald-500/40 text-emerald-600")}>{tone === "normal" ? "代表性 TCP 近期成功" : tone === "warning" ? "探测质量告警" : tone === "critical" ? "TCP 探测异常" : tone === "disabled" ? "已停用" : "状态未知 / 未测 / 已过期"}</Badge>
           </CardHeader>
           <CardContent className="space-y-3">
-            {selectedBundle && <div className="flex flex-wrap gap-2"><span className="self-center text-xs text-muted-foreground">同方向规则：</span>{selectedBundle.rules.map(rule => <Button key={rule.id} size="sm" variant={rule.id === selectedEdgeId ? "default" : "outline"} onClick={() => setSelectedEdgeId(rule.id)}>{rule.name} · {rule.sourcePort} → {rule.targetPort}</Button>)}</div>}
-            <div className="grid gap-2 text-sm sm:grid-cols-2 xl:grid-cols-4">
-              <div><p className="text-xs text-muted-foreground">转发来源</p><p className="font-medium">{topology.nodes.find((node) => node.id === selectedEdge.sourceId)?.name || "-"}</p></div>
-              <div><p className="text-xs text-muted-foreground">目标节点</p><p className="font-medium">{topology.nodes.find((node) => node.id === selectedEdge.targetId)?.name || "-"}</p></div>
-              <div><p className="text-xs text-muted-foreground">转发端口</p><p className="font-mono">{selectedEdge.sourcePort ?? "-"} → {selectedEdge.targetPort ?? "-"}</p></div>
-              <div><p className="text-xs text-muted-foreground">转发组 / 成员</p><p className="font-medium">{selectedEdge.groupName || "未分组"} {selectedEdge.groupMode ? "· " + selectedEdge.groupMode : ""} {selectedEdge.memberPriority !== null ? "· " + selectedEdge.memberRole + " #" + selectedEdge.memberPriority : ""}</p></div>
-            </div>
+            <p className="text-xs text-muted-foreground">按方向匹配探测服务。TCP 仅代表被测端口；两种指标分别统计，数值为所选窗口平均值。存在多个同类型服务时优先展示近期失败率最高的服务。</p>
             <div className="grid gap-3 md:grid-cols-2">
-              {renderMetric("tcping", selectedEdge.metrics.find((metric) => metric.method === "tcping"))}
-              {renderMetric("ping", selectedEdge.metrics.find((metric) => metric.method === "ping"))}
+              <div className="min-w-0"><p className="mb-1 text-xs text-muted-foreground">{tcp?.name || "未配置 TCP 探测服务"}</p>{renderMetric("tcping", tcp?.metric || undefined)}</div>
+              <div className="min-w-0"><p className="mb-1 text-xs text-muted-foreground">{ping?.name || "未配置 ICMP 探测服务"}</p>{renderMetric("ping", ping?.metric || undefined)}</div>
             </div>
+            <details className="rounded border border-border/50 p-3 text-sm">
+              <summary className="cursor-pointer">关联转发规则（{selectedBundle.rules.length}）</summary>
+              <div className="mt-2 space-y-1">{selectedBundle.rules.map(rule => <div key={rule.id} className="flex flex-wrap justify-between gap-2"><span>{rule.name}</span><span className="text-xs text-muted-foreground">{rule.groupName || "未分组"} {rule.memberRole} {rule.enabled ? "" : "· 已停用"}</span></div>)}</div>
+            </details>
           </CardContent>
-        </Card>
-      )}
+        </Card>;
+      })()}
 
       {selectedNode && (
         <Card className="border-primary/25 bg-card/80">
