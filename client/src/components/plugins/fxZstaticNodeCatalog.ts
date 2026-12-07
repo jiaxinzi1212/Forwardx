@@ -140,7 +140,7 @@ function parseJson(raw: string): ZstaticImportResult | null {
 
 function parsePageText(raw: string): ZstaticImportResult {
   const nodes: ZstaticReferenceNode[] = [];
-  const hostPattern = /([a-z0-9.-]+\\.ip\\.zstaticcdn\\.com(?::\\d{1,5})?)/gi;
+  const hostPattern = /([a-z0-9.-]+\.ip\.zstaticcdn\.com(?::\d{1,5})?)/gi;
   let previousHostEnd = 0;
   for (const match of raw.matchAll(hostPattern)) {
     const host = match[1];
@@ -148,7 +148,7 @@ function parsePageText(raw: string): ZstaticImportResult {
     // Only inspect the text since the previous node for this row's carrier
     // label. Looking back across multiple rows can misclassify CU/CM as CT.
     const rowContext = raw.slice(previousHostEnd, index);
-    const asnMatch = rowContext.match(/AS\\s?(\\d{3,6})/i);
+    const asnMatch = rowContext.match(/AS\s?(\d{3,6})/i);
     const asn = asnMatch ? "AS" + asnMatch[1] : null;
     const carrier = carrierFrom(rowContext + " " + host, asn);
     const prefix = raw.slice(0, index);
