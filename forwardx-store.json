@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "name": "jiaxinzi12312 ForwardX Plugins",
+  "items": [
+    {
+      "id": "fx-network-monitor",
+      "name": "FX Network Monitor",
+      "description": "ForwardX 原生网络拓扑监控，展示主机、转发关系及 TCP/ICMP 探测历史。",
+      "detailsMarkdown": "**网络拓扑优先的 ForwardX 原生监控插件。**\n\n自动关联主机、转发规则、转发组和现有 Ping/TCPing 探测历史。支持拖拽节点、自动布局、链路详情、TCP/ICMP 指标与历史窗口。\n\n本插件只读取 ForwardX 现有数据，不安装 Netdata、不向 VPS 下发脚本，也不修改转发规则。",
+      "version": "0.2.0",
+      "updatedAt": "2026-12-07",
+      "author": "jiaxinzi1212",
+      "repository": "https://github.com/jiaxinzi1212/Forwardx",
+      "homepage": "https://github.com/jiaxinzi1212/Forwardx",
+      "packageRepository": "https://github.com/jiaxinzi1212/Forwardx",
+      "packageBranch": "feat/fx-network-topology-v0.2.0",
+      "manifestPath": "plugins/fx-network-monitor/forwardx-plugin.json",
+      "category": "integration",
+      "permissions": [
+        "ui:page",
+        "read:hosts",
+        "read:rules",
+        "read:forward-groups",
+        "read:traffic"
+      ],
+      "extensionPoints": [
+        "sidebar.page"
+      ]
+    }
+  ]
+}

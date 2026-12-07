@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import DashboardLayout from "@/components/DashboardLayout";
 import DataSectionLoading from "@/components/DataSectionLoading";
 import { AgentResourceManager } from "@/components/plugins/AgentResourceManager";
+import FxNetworkMonitorPage from "@/components/plugins/FxNetworkMonitorPage";
 import { PluginResultRenderer } from "@/components/plugins/PluginResultRenderer";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -1960,6 +1961,8 @@ export default function Plugins({ sidebarPluginId }: { sidebarPluginId?: string 
                       {saveSettingMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}{translateText("保存设置")}</Button>
                   </div>
                 </div>
+              ) : sidebarTarget === "page" && selectedPlugin?.pluginId === "fx-network-monitor" ? (
+                <FxNetworkMonitorPage />
               ) : assetsLoading ? (
                 <DataSectionLoading label={translateText("正在加载插件页面")} minHeight="min-h-[260px]" />
               ) : (
