@@ -53,3 +53,15 @@ test("one probe source and target port cannot be applied to unrelated ports", ()
   assert.equal(result.edges[1].metrics.length,0);
   assert.equal(bundleTone(groupEdges(result.edges)[0]),"unknown");
 });
+
+test("bundled link label never presents one rule's latency as all rules", () => {
+  const stale = summarizeProbeRows([row(20,159)], "tcping", 10, now)!;
+  const fresh = summarizeProbeRows([row(1,160)], "tcping", 10, now)!;
+  const noData = {...base,id:"rule:2",ruleId:2,targetPort:51426,metrics:[]};
+  const historicalBundle = groupEdges([{...base,metrics:[stale]},noData])[0];
+  assert.equal(bundleSummaryLabel(historicalBundle),"2 规则 · 历史 TCP 数据 1/2");
+  const freshBundle = groupEdges([{...base,metrics:[fresh]},noData])[0];
+  assert.equal(bundleSummaryLabel(freshBundle),"2 规则 · TCP 近期探测 1/2");
+  const emptyBundle = groupEdges([{...base,metrics:[]},noData])[0];
+  assert.equal(bundleSummaryLabel(emptyBundle),"2 规则 · 暂无探测");
+});

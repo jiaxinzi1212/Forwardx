@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 
 import { useEffect } from "react";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { autoLayout, buildTopology, bundleTone, edgeTone, formatDate, formatMetric, groupEdges, hostOnline, number, preferredRule, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type ProbeMetric } from "./fxNetworkMonitorModel";
+import { autoLayout, buildTopology, bundleSummaryLabel, bundleTone, edgeTone, formatDate, formatMetric, groupEdges, hostOnline, number, preferredRule, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type ProbeMetric } from "./fxNetworkMonitorModel";
 
 export default function FxNetworkMonitorPage() {
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -181,13 +181,10 @@ export default function FxNetworkMonitorPage() {
                   const midX = (1-t)**3*x1 + 3*(1-t)**2*t*(x1+direction*bend) + 3*(1-t)*t*t*(x2-direction*bend) + t**3*x2;
                   const midY = y1 + (y2-y1)*(3*t*t-2*t*t*t) + (i-(sameSource.length-1)/2)*18;
                   const rule = preferredRule(bundle);
-                  const tcp = rule.metrics.find(metric => metric.method === "tcping");
-                  const ping = rule.metrics.find(metric => metric.method === "ping");
-                  const metric = tcp || ping;
-                  const label = bundle.rules.length + " 规则 · " + (metric ? (metric.fresh ? "" : "历史 ") + (tcp ? "TCP " : "ICMP ") + formatMetric(metric) : "暂无探测");
+                  const label = bundleSummaryLabel(bundle);
                   const select = () => { setSelectedEdgeId(rule.id); setSelectedNodeId(""); };
                   return <g key={bundle.id} role="button" tabIndex={0} aria-label={label} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") {event.preventDefault(); select();} }}>
-                    <title>{bundle.rules.map(item => item.name + " (" + item.sourcePort + " → " + item.targetPort + ")").join("\n")}</title>
+                    <title>{bundle.rules.map(item => { const metric = item.metrics.find(value => value.method === "tcping" && value.probeCount > 0) || item.metrics.find(value => value.method === "ping" && value.probeCount > 0); return item.name + " (" + item.sourcePort + " → " + item.targetPort + "): " + (metric ? (metric.fresh ? "近期 " : "历史 ") + (metric.method === "ping" ? "ICMP " : "TCP ") + formatMetric(metric) : "暂无探测"); }).join("\n")}</title>
                     <path d={path} fill="none" stroke="transparent" strokeWidth="18" className="cursor-pointer" onClick={select}/>
                     <path d={path} fill="none" stroke={color} strokeWidth={active ? 4 : 2.3} strokeDasharray={bundleTone(bundle) === "unknown" || bundleTone(bundle) === "disabled" ? "6 5" : undefined} markerEnd="url(#fx-topology-arrow)" pointerEvents="none"/>
                     <g className="cursor-pointer" onClick={select}>

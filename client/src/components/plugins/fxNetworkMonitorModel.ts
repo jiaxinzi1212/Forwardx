@@ -310,6 +310,29 @@ export function preferredRule(bundle: LinkBundle): TopologyEdge {
     || bundle.rules.find(rule => rule.metrics.length > 0) || bundle.rules[0];
 }
 
+export function bundleSummaryLabel(bundle: LinkBundle): string {
+  const active = bundle.rules.filter(rule => rule.enabled);
+  if (active.length === 0) return bundle.rules.length + " 规则 · 已停用";
+  const tcp = active.map(rule => rule.metrics.find(metric => metric.method === "tcping" && metric.probeCount > 0)).filter(Boolean) as ProbeMetric[];
+  const tcpFresh = tcp.filter(metric => metric.fresh && metric.recentCount > 0).length;
+  if (bundle.rules.length === 1) {
+    const metric = tcp[0] || active[0].metrics.find(item => item.method === "ping" && item.probeCount > 0);
+    if (!metric) return "暂无探测";
+    const method = metric.method === "ping" ? "ICMP" : "TCP";
+    return (metric.fresh && metric.recentCount > 0 ? "" : "历史 ") + method + " " + formatMetric(metric);
+  }
+  if (tcpFresh > 0) return bundle.rules.length + " 规则 · TCP 近期探测 " + tcpFresh + "/" + active.length;
+  if (tcp.length > 0) return bundle.rules.length + " 规则 · 历史 TCP 数据 " + tcp.length + "/" + active.length;
+  const icmp = active.filter(rule => rule.metrics.some(metric => metric.method === "ping" && metric.probeCount > 0));
+  const icmpFresh = icmp.filter(rule => {
+    const metric = rule.metrics.find(item => item.method === "ping" && item.probeCount > 0);
+    return !!metric?.fresh && metric.recentCount > 0;
+  }).length;
+  if (icmpFresh > 0) return bundle.rules.length + " 规则 · ICMP 近期探测 " + icmpFresh + "/" + active.length;
+  if (icmp.length > 0) return bundle.rules.length + " 规则 · 历史 ICMP 数据 " + icmp.length + "/" + active.length;
+  return bundle.rules.length + " 规则 · 暂无探测";
+}
+
 export function toneColor(tone: string) {
   if (tone === "critical") return "#ef4444";
   if (tone === "warning") return "#f59e0b";
