@@ -15,6 +15,7 @@ type ProbeMetric = {
   recordedAt: number | null;
   minLatencyMs: number | null;
   maxLatencyMs: number | null;
+  fresh: boolean;
 };
 
 type TopologyNode = {
@@ -64,8 +65,8 @@ function normalizeAddress(value: unknown) {
 
 function hostAddresses(host: any): string[] {
   const values = [
-    host?.ip, host?.ipv4, host?.publicIp, host?.publicIPv4, host?.address,
-    host?.hostname, host?.host, host?.connectHost, host?.ddnsDomain,
+    host?.ip, host?.ipv4, host?.ipv6, host?.publicIp, host?.publicIPv4, host?.address,
+    host?.entryIp, host?.tunnelEntryIp, host?.hostname, host?.host, host?.connectHost, host?.ddnsDomain,
     host?.mainIp, host?.mainIP, host?.ipAddress, host?.domain,
   ];
   if (Array.isArray(host?.addresses)) values.push(...host.addresses);
@@ -86,7 +87,7 @@ function hostOnline(host: any): boolean | null {
   return null;
 }
 
-function summarizeProbeRows(rows: any[], method: ProbeMetric["method"]): ProbeMetric | null {
+function summarizeProbeRows(rows: any[], method: ProbeMetric["method"], intervalSeconds = 10): ProbeMetric | null {
   if (!rows.length) return null;
   const ordered = [...rows].sort((a, b) => new Date(a.recordedAt).getTime() - new Date(b.recordedAt).getTime());
   const latest = ordered[ordered.length - 1];
@@ -112,6 +113,7 @@ function summarizeProbeRows(rows: any[], method: ProbeMetric["method"]): ProbeMe
     recordedAt: Number.isFinite(latestAt) ? latestAt : null,
     minLatencyMs: validLatencyRows.length ? Math.min(...validLatencyRows.map((row) => number(row.minLatencyMs ?? row.latencyMs))) : null,
     maxLatencyMs: validLatencyRows.length ? Math.max(...validLatencyRows.map((row) => number(row.maxLatencyMs ?? row.latencyMs))) : null,
+    fresh: Number.isFinite(latestAt) && Date.now() - latestAt <= Math.max(180_000, intervalSeconds * 3_000),
   };
 }
 
@@ -196,7 +198,7 @@ function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[
         if (service.method === "tcping" && number(service.targetPort) !== number(rule.targetPort)) continue;
         if (service.method === "url") continue;
         const rows = seriesByServiceHost.get(number(service.id) + ":" + source.hostId) || [];
-        let metric = summarizeProbeRows(rows, service.method === "ping" ? "ping" : "tcping");
+        let metric = summarizeProbeRows(rows, service.method === "ping" ? "ping" : "tcping", number(service.intervalSeconds) || 10);
         if (!metric && number(service.latest?.hostId) === source.hostId) {
           const latest = service.latest;
           metric = {
@@ -208,6 +210,7 @@ function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[
             recordedAt: latest.recordedAt ? new Date(latest.recordedAt).getTime() : null,
             minLatencyMs: null,
             maxLatencyMs: null,
+            fresh: latest.recordedAt ? Date.now() - new Date(latest.recordedAt).getTime() <= Math.max(180_000, number(service.intervalSeconds) * 3_000) : false,
           };
         }
         if (metric && !metrics.some((item) => item.method === metric?.method)) metrics.push(metric);
@@ -222,7 +225,7 @@ function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[
         sourcePort: rule.sourcePort == null ? null : number(rule.sourcePort),
         targetPort: rule.targetPort == null ? null : number(rule.targetPort),
         protocol: text(rule.protocol).toUpperCase() || "TCP",
-        enabled: rule.isEnabled !== false && (source.priority === null || source.priority !== undefined),
+        enabled: rule.isEnabled !== false && group?.isEnabled !== false,
         groupName: text(group?.name),
         groupMode: text(group?.groupMode),
         memberPriority: source.priority,
@@ -246,7 +249,8 @@ function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[
       : "unlinked";
     if (node.kind === "external" && incoming > 0) {
       const targetEdges = edges.filter((edge) => edge.targetId === node.id);
-      node.online = targetEdges.some((edge) => edge.metrics.some((metric) => metric.probeSuccesses > 0));
+      const recentMetrics = targetEdges.flatMap((edge) => edge.metrics).filter((metric) => metric.fresh);
+      node.online = recentMetrics.length ? recentMetrics.some((metric) => metric.probeSuccesses > 0) : null;
     }
   }
   return { nodes: Array.from(nodes.values()), edges };
@@ -278,7 +282,7 @@ function autoLayout(nodes: TopologyNode[], edges: TopologyEdge[]) {
 function edgeTone(edge: TopologyEdge) {
   if (!edge.enabled) return "disabled";
   const metric = edge.metrics.find((item) => item.method === "tcping") || edge.metrics.find((item) => item.method === "ping");
-  if (!metric) return "unknown";
+  if (!metric || !metric.fresh) return "unknown";
   if (metric.probeCount > 0 && metric.probeSuccesses === 0) return "critical";
   if (metric.failureRate >= 0.1 || (metric.latencyMs !== null && metric.latencyMs >= 120)) return "critical";
   if (metric.failureRate >= 0.01 || (metric.latencyMs !== null && metric.latencyMs >= 60)) return "warning";
@@ -530,7 +534,7 @@ export default function FxNetworkMonitorPage() {
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />正常（&lt;60ms）</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />告警（≥60ms）</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-500" />高延迟 / 失败（≥120ms）</span>
-            <span className="ml-auto">数据每 10～30 秒自动刷新</span>
+            <span className="ml-auto">探测数据过期后自动显示为未知 · 页面每 10～30 秒刷新</span>
           </div>
         </CardContent>
       </Card>
