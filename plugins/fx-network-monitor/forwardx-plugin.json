@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "fx-network-monitor",
   "name": "FX Network Monitor",
-  "version": "0.2.0",
-  "description": "在 ForwardX 内展示主机、转发规则、转发组和 Agent 探测数据的交互式网络拓扑。",
-  "detailsMarkdown": "**网络拓扑优先的 ForwardX 原生监控插件。**\n\n自动关联主机、转发规则、转发组和现有 Ping/TCPing 探测历史。支持拖拽节点、自动布局、链路详情、TCP/ICMP 指标与历史窗口。\n\n本插件只读取 ForwardX 现有数据，不安装 Netdata、不向 VPS 下发脚本，也不修改转发规则。",
+  "version": "0.3.0",
+  "description": "多层级网络拓扑、ForwardX 探测数据与公共参考节点目录的监控开发预览。",
+  "detailsMarkdown": "**FX Network Monitor v0.3.0 开发预览。**\n\n在 v0.2.0 的 ForwardX 主机 / 转发规则拓扑基础上，增加亚洲与美国多层级全互通候选拓扑模型，以及 Zstatic 公共参考节点目录的文本 / JSON 导入预览、运营商与 IPv4/IPv6 筛选。\n\nZstatic 节点仅作为参考目标，不是电信、联通、移动探测来源。当前导入仅供个人测试与研究预览，不会自动 Ping / TCPing、创建 ForwardX 探测任务或修改转发配置。",
   "author": "jiaxinzi1212",
   "releaseDate": "2026-12-07",
   "updatedAt": "2026-12-07",
-  "changelog": "首个拓扑监控版本：交互式拓扑、主机与规则自动关联、TCP/ICMP 历史指标。",
+  "changelog": "v0.3.0 开发预览：多区域多层级拓扑模型；Zstatic 参考节点目录导入与筛选；明确区分参考目标与真实探测来源；新增解析校验和自动化测试。",
   "tags": [
     "network",
     "topology",
@@ -40,9 +40,9 @@
     {
       "id": "topology",
       "title": "网络拓扑",
-      "description": "ForwardX 主机、转发规则、转发组与探测数据。",
+      "description": "多层级线路拓扑、ForwardX 探测数据与 Zstatic 参考节点预览。",
       "contentType": "markdown",
-      "content": "FX Network Monitor v0.2.0\n\n首页使用 ForwardX 原生数据生成可交互网络拓扑。"
+      "content": "FX Network Monitor v0.3.0\n\n多层级网络拓扑开发预览。Zstatic 参考节点仅供个人测试与研究，不会自动发起探测。"
     }
   ]
 }

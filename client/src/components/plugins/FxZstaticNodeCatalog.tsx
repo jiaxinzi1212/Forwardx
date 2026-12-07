@@ -9,6 +9,7 @@ export default function FxZstaticNodeCatalog() {
   const [raw, setRaw] = useState("");
   const [nodes, setNodes] = useState<ZstaticReferenceNode[]>([]);
   const [message, setMessage] = useState("");
+  const [warnings, setWarnings] = useState<string[]>([]);
   const [carrier, setCarrier] = useState<ZstaticCarrier | "all">("all");
   const [family, setFamily] = useState<ZstaticIpFamily | "all">("all");
   const [query, setQuery] = useState("");
@@ -24,9 +25,11 @@ export default function FxZstaticNodeCatalog() {
     try {
       const result = parseZstaticNodeCatalog(raw);
       setNodes(result.nodes);
+      setWarnings(result.warnings);
       setMessage("已解析 " + result.nodes.length + " 个参考目标；来源格式：" + (result.format === "zstatic-json" ? "JSON" : "页面文本"));
     } catch (error) {
       setNodes([]);
+      setWarnings([]);
       setMessage(error instanceof Error ? error.message : "解析失败");
     }
   };
@@ -52,7 +55,7 @@ export default function FxZstaticNodeCatalog() {
         />
         <div className="flex flex-wrap items-center gap-2">
           <Button size="sm" onClick={parse}>解析并预览</Button>
-          <Button size="sm" variant="outline" onClick={() => { setRaw(""); setNodes([]); setMessage(""); }}>清空</Button>
+          <Button size="sm" variant="outline" onClick={() => { setRaw(""); setNodes([]); setWarnings([]); setMessage(""); }}>清空</Button>
           <span className="text-xs text-muted-foreground">{message}</span>
         </div>
         {nodes.length > 0 && (
@@ -63,6 +66,7 @@ export default function FxZstaticNodeCatalog() {
               <div className="rounded-md border p-2"><p className="text-xs text-muted-foreground">联通</p><p className="text-xl font-semibold">{counts.unicom}</p></div>
               <div className="rounded-md border p-2"><p className="text-xs text-muted-foreground">移动</p><p className="text-xl font-semibold">{counts.mobile}</p></div>
             </div>
+            {warnings.length > 0 && <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-300">{warnings.map((warning, index) => <p key={index}>• {warning}</p>)}</div>}
             <div className="flex flex-wrap gap-2">
               <select value={carrier} onChange={event => setCarrier(event.target.value as ZstaticCarrier | "all")} className="h-9 rounded-md border border-input bg-background px-2 text-sm">
                 <option value="all">全部运营商</option><option value="telecom">电信</option><option value="unicom">联通</option><option value="mobile">移动</option><option value="other">其他</option>

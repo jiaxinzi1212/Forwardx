@@ -154,9 +154,9 @@ export default function FxNetworkMonitorPage() {
           <div className="flex items-center gap-2">
             <Network className="h-5 w-5 text-primary" />
             <h2 className="text-xl font-semibold tracking-tight">FX Network Monitor</h2>
-            <Badge variant="outline">v0.2.0 · UI 修订 2</Badge>
+            <Badge variant="outline">v0.3.0 · 参考节点预览</Badge>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">按 VPS 方向监控 · 代表性 TCP 探测与 ICMP 分开统计，不代表全部业务端口可用。</p>
+          <p className="mt-1 text-sm text-muted-foreground">多层级拓扑开发预览 · TCP / ICMP 独立统计 · Zstatic 参考节点导入（不自动探测）。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setManualPositions({})}><Maximize2 className="mr-1.5 h-4 w-4" />自动布局</Button>
