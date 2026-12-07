@@ -7,6 +7,7 @@ import { trpc } from "@/lib/trpc";
 import { cn } from "@/lib/utils";
 
 import { useEffect } from "react";
+import FxZstaticNodeCatalog from "./FxZstaticNodeCatalog";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { autoLayout, buildTopology, directionSummaryLabel, directionTone, formatDate, formatMetric, groupEdges, hostOnline, number, parseNodeAliases, representativeProbe, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
 
@@ -334,6 +335,8 @@ export default function FxNetworkMonitorPage() {
           </CardContent>
         </Card>
       )}
+
+      <FxZstaticNodeCatalog />
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <span>数据来源：ForwardX 主机、转发规则、转发组、主机探测服务。</span>
