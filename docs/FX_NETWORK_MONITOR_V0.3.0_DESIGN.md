@@ -162,3 +162,17 @@ All tables must be namespaced, additive, and safe for SQLite, MySQL, and Postgre
 - Historical data cannot mark a link as currently healthy.
 - No existing ForwardX forwarding rule, Agent token, or production probe service is changed by default.
 - All generated probe schedules show estimated API usage and require explicit approval.
+
+
+## 10. Zstatic public reference-node catalogue
+
+The Zstatic node-query directory is supported as a **reference-target catalogue**, not as a carrier probe source.
+
+- Official directory: https://www.zstaticcdn.com/
+- The site currently describes 31 province groups, 93 carrier nodes, and 223 city nodes, with IPv4/IPv6 selection and a stated 30-minute catalogue refresh.
+- The site says its data comes from Mobile Cloud, China Unicom Cloud, and China Telecom Cloud. Displayed node labels are for IP attribution/display only and do not guarantee access-line, carrier, or data-centre identity.
+- The site's terms limit the catalogue to personal testing/research reference and prohibit using it as a commercial network-quality evaluation, service commitment, advertising claim, or third-party conclusion. FXNM must keep these nodes internal and diagnostic only.
+- The Besttrace community mirror at `tomdiary/besttrace/zstaticcdn_nodes.json` is a compatible JSON format, but the currently inspected file contains only 14 IPv4 and 13 IPv6 entries. It is a partial community mirror, not the complete official directory and not an authoritative auto-update endpoint.
+- v0.3.0 import accepts (a) copied plain text from the official node page and (b) the `nodes_v4` / `nodes_v6` JSON shape. It validates hostnames against `.ip.zstaticcdn.com`, deduplicates entries, and labels every imported row `reference-target / unverified`.
+- Import is preview-only in the first slice. It must not automatically launch probes, create ForwardX probe services, or modify host/rule configuration. Database persistence and probe scheduling require a later explicit administrator-confirmed phase.
+- A Zstatic node is a **target**. A probe source must be an independent worker or a public distributed probe whose observed ASN/network metadata is verified. A test launched from MY-NAS measures the NAS's actual Unicom egress toward the reference target; it does not measure Telecom/Mobile egress toward the user's VPS.
