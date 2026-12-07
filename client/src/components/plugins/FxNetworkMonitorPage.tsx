@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { Activity, AlertTriangle, CheckCircle2, CircleHelp, Clock3, ExternalLink, Maximize2, Network, RefreshCw, Route, Server, ZoomIn, ZoomOut } from "lucide-react";
+import { Activity, AlertTriangle, Maximize2, Network, RefreshCw, Route, ZoomIn, ZoomOut } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -191,6 +191,7 @@ function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[
       const sourceId = ensureHost(source.hostId);
       const metrics: ProbeMetric[] = [];
       for (const service of services) {
+        if (service.isEnabled === false) continue;
         const serviceTarget = normalizeAddress(service.targetIp);
         if (canonicalTarget(serviceTarget) !== canonicalTarget(targetIp)) continue;
         if (service.hostScope === "specific" && Array.isArray(service.hostIds) && !service.hostIds.map(Number).includes(source.hostId)) continue;
@@ -389,7 +390,7 @@ export default function FxNetworkMonitorPage() {
         <span className="text-sm font-medium">{metric?.method === "ping" ? "ICMP Ping" : "TCPing"}</span>
         <Badge variant="outline" className={metric ? (metric.failureRate >= 0.1 ? "border-destructive/40 text-destructive" : "border-emerald-500/30 text-emerald-600") : ""}>{metric ? (metric.failureRate * 100).toFixed(2) + "% 失败" : "未配置"}</Badge>
       </div>
-      <p className="mt-2 text-2xl font-semibold tabular-nums">{formatMetric(metric)}</p>
+      <p className="mt-2 text-2xl font-semibold tabular-nums">{metric && !metric.fresh ? "数据过期 · " + formatMetric(metric) : formatMetric(metric)}</p>
       <div className="mt-1 grid grid-cols-2 gap-2 text-xs text-muted-foreground">
         <span>采样：{metric?.probeCount ?? 0}</span>
         <span>成功：{metric?.probeSuccesses ?? 0}</span>
@@ -397,6 +398,7 @@ export default function FxNetworkMonitorPage() {
         <span>最大：{metric?.maxLatencyMs == null ? "-" : metric.maxLatencyMs + " ms"}</span>
       </div>
       <p className="mt-2 text-[11px] text-muted-foreground">最近采样：{formatDate(metric?.recordedAt)}</p>
+      <p className="mt-1 text-[11px] text-muted-foreground">数据状态：{metric?.fresh ? "新鲜" : metric ? "已过期" : "暂无数据"}</p>
     </div>
   );
 
