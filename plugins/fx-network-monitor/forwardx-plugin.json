@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "id": "fx-network-monitor",
+  "name": "FX Network Monitor",
+  "version": "0.2.0",
+  "description": "在 ForwardX 内展示主机、转发规则、转发组和 Agent 探测数据的交互式网络拓扑。",
+  "detailsMarkdown": "**网络拓扑优先的 ForwardX 原生监控插件。**\n\n自动关联主机、转发规则、转发组和现有 Ping/TCPing 探测历史。支持拖拽节点、自动布局、链路详情、TCP/ICMP 指标与历史窗口。\n\n本插件只读取 ForwardX 现有数据，不安装 Netdata、不向 VPS 下发脚本，也不修改转发规则。",
+  "author": "jiaxinzi1212",
+  "releaseDate": "2026-12-07",
+  "updatedAt": "2026-12-07",
+  "changelog": "首个拓扑监控版本：交互式拓扑、主机与规则自动关联、TCP/ICMP 历史指标。",
+  "tags": [
+    "network",
+    "topology",
+    "monitoring",
+    "tcping",
+    "icmp"
+  ],
+  "license": "AGPL-3.0-only",
+  "repository": "https://github.com/jiaxinzi1212/Forwardx",
+  "homepage": "https://github.com/jiaxinzi1212/Forwardx",
+  "minPanelVersion": "2.3.308",
+  "permissions": [
+    "ui:page",
+    "read:hosts",
+    "read:rules",
+    "read:forward-groups",
+    "read:traffic"
+  ],
+  "extensionPoints": [
+    "sidebar.page"
+  ],
+  "sidebar": {
+    "label": "网络全链路监控",
+    "icon": "",
+    "target": "page",
+    "pageId": "topology"
+  },
+  "pages": [
+    {
+      "id": "topology",
+      "title": "网络拓扑",
+      "description": "ForwardX 主机、转发规则、转发组与探测数据。",
+      "contentType": "markdown",
+      "content": "FX Network Monitor v0.2.0\n\n首页使用 ForwardX 原生数据生成可交互网络拓扑。"
+    }
+  ]
+}
