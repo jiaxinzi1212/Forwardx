@@ -39,6 +39,8 @@ type TopologyEdge = {
   enabled: boolean;
   groupName: string;
   groupMode: string;
+  memberPriority: number | null;
+  memberRole: string;
   metrics: ProbeMetric[];
 };
 
@@ -173,51 +175,62 @@ function buildTopology(hosts: any[], rules: any[], groups: any[], services: any[
     const hostId = number(rule.hostId);
     const targetIp = text(rule.targetIp);
     if (!hostId || !targetIp) continue;
-    const sourceId = ensureHost(hostId);
     const targetId = ensureTarget(targetIp);
     const group = groupById.get(number(rule.forwardGroupId));
-    const metrics: ProbeMetric[] = [];
+    const groupMembers = Array.isArray(group?.members) ? group.members : [];
+    const failoverMembers = text(group?.groupMode) === "failover"
+      ? groupMembers.filter((member: any) => member?.memberType === "host" && member?.isEnabled !== false && number(member?.hostId) > 0)
+      : [];
+    const sources = failoverMembers.length
+      ? failoverMembers.map((member: any) => ({ hostId: number(member.hostId), priority: number(member.priority), role: number(member.priority) === 0 ? "优先成员" : "备用成员" }))
+      : [{ hostId, priority: null, role: "规则来源" }];
 
-    for (const service of services) {
-      const serviceTarget = normalizeAddress(service.targetIp);
-      if (canonicalTarget(serviceTarget) !== canonicalTarget(targetIp)) continue;
-      if (service.hostScope === "specific" && Array.isArray(service.hostIds) && !service.hostIds.map(Number).includes(hostId)) continue;
-      if (service.method === "tcping" && number(service.targetPort) !== number(rule.targetPort)) continue;
-      if (service.method === "url") continue;
-      const rows = seriesByServiceHost.get(number(service.id) + ":" + hostId) || [];
-      let metric = summarizeProbeRows(rows, service.method === "ping" ? "ping" : "tcping");
-      if (!metric && number(service.latest?.hostId) === hostId) {
-        const latest = service.latest;
-        metric = {
-          method: service.method === "ping" ? "ping" : "tcping",
-          latencyMs: latest.latencyMs == null ? null : number(latest.latencyMs),
-          probeCount: number(latest.probeCount),
-          probeSuccesses: number(latest.probeSuccesses),
-          failureRate: number(latest.probeCount) > 0 ? (number(latest.probeCount) - number(latest.probeSuccesses)) / number(latest.probeCount) : 0,
-          recordedAt: latest.recordedAt ? new Date(latest.recordedAt).getTime() : null,
-          minLatencyMs: null,
-          maxLatencyMs: null,
-        };
+    for (const source of sources) {
+      const sourceId = ensureHost(source.hostId);
+      const metrics: ProbeMetric[] = [];
+      for (const service of services) {
+        const serviceTarget = normalizeAddress(service.targetIp);
+        if (canonicalTarget(serviceTarget) !== canonicalTarget(targetIp)) continue;
+        if (service.hostScope === "specific" && Array.isArray(service.hostIds) && !service.hostIds.map(Number).includes(source.hostId)) continue;
+        if (service.hostScope === "exclude" && Array.isArray(service.excludeHostIds) && service.excludeHostIds.map(Number).includes(source.hostId)) continue;
+        if (service.method === "tcping" && number(service.targetPort) !== number(rule.targetPort)) continue;
+        if (service.method === "url") continue;
+        const rows = seriesByServiceHost.get(number(service.id) + ":" + source.hostId) || [];
+        let metric = summarizeProbeRows(rows, service.method === "ping" ? "ping" : "tcping");
+        if (!metric && number(service.latest?.hostId) === source.hostId) {
+          const latest = service.latest;
+          metric = {
+            method: service.method === "ping" ? "ping" : "tcping",
+            latencyMs: latest.latencyMs == null ? null : number(latest.latencyMs),
+            probeCount: number(latest.probeCount),
+            probeSuccesses: number(latest.probeSuccesses),
+            failureRate: number(latest.probeCount) > 0 ? (number(latest.probeCount) - number(latest.probeSuccesses)) / number(latest.probeCount) : 0,
+            recordedAt: latest.recordedAt ? new Date(latest.recordedAt).getTime() : null,
+            minLatencyMs: null,
+            maxLatencyMs: null,
+          };
+        }
+        if (metric && !metrics.some((item) => item.method === metric?.method)) metrics.push(metric);
       }
-      if (metric && !metrics.some((item) => item.method === metric?.method)) metrics.push(metric);
+
+      edges.push({
+        id: "rule:" + number(rule.id) + ":host:" + source.hostId,
+        ruleId: number(rule.id),
+        name: text(rule.name) || "规则 #" + number(rule.id),
+        sourceId,
+        targetId,
+        sourcePort: rule.sourcePort == null ? null : number(rule.sourcePort),
+        targetPort: rule.targetPort == null ? null : number(rule.targetPort),
+        protocol: text(rule.protocol).toUpperCase() || "TCP",
+        enabled: rule.isEnabled !== false && (source.priority === null || source.priority !== undefined),
+        groupName: text(group?.name),
+        groupMode: text(group?.groupMode),
+        memberPriority: source.priority,
+        memberRole: source.role,
+        metrics,
+      });
     }
-
-    edges.push({
-      id: "rule:" + number(rule.id),
-      ruleId: number(rule.id),
-      name: text(rule.name) || "规则 #" + number(rule.id),
-      sourceId,
-      targetId,
-      sourcePort: rule.sourcePort == null ? null : number(rule.sourcePort),
-      targetPort: rule.targetPort == null ? null : number(rule.targetPort),
-      protocol: text(rule.protocol).toUpperCase() || "TCP",
-      enabled: rule.isEnabled !== false,
-      groupName: text(group?.name),
-      groupMode: text(group?.groupMode),
-      metrics,
-    });
   }
-
   const inCount = new Map<string, number>();
   const outCount = new Map<string, number>();
   for (const edge of edges) {
@@ -533,7 +546,7 @@ export default function FxNetworkMonitorPage() {
               <div><p className="text-xs text-muted-foreground">转发来源</p><p className="font-medium">{topology.nodes.find((node) => node.id === selectedEdge.sourceId)?.name || "-"}</p></div>
               <div><p className="text-xs text-muted-foreground">目标节点</p><p className="font-medium">{topology.nodes.find((node) => node.id === selectedEdge.targetId)?.name || "-"}</p></div>
               <div><p className="text-xs text-muted-foreground">转发端口</p><p className="font-mono">{selectedEdge.sourcePort ?? "-"} → {selectedEdge.targetPort ?? "-"}</p></div>
-              <div><p className="text-xs text-muted-foreground">转发组</p><p className="font-medium">{selectedEdge.groupName || "未分组"} {selectedEdge.groupMode ? "· " + selectedEdge.groupMode : ""}</p></div>
+              <div><p className="text-xs text-muted-foreground">转发组 / 成员</p><p className="font-medium">{selectedEdge.groupName || "未分组"} {selectedEdge.groupMode ? "· " + selectedEdge.groupMode : ""} {selectedEdge.memberPriority !== null ? "· " + selectedEdge.memberRole + " #" + selectedEdge.memberPriority : ""}</p></div>
             </div>
             <div className="grid gap-3 md:grid-cols-2">
               {renderMetric(selectedEdge.metrics.find((metric) => metric.method === "tcping"))}
