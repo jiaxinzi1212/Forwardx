@@ -6,6 +6,7 @@ on:
     branches:
       - main
       - feat/fx-network-topology-v0.2.0
+      - feat/fx-network-monitor-v0.3.0
   workflow_dispatch:
 
 permissions:
