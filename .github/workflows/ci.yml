@@ -111,6 +111,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify network topology model
+        run: node --import tsx --test client/src/components/plugins/fxNetworkMonitorModel.test.ts
+
       - name: Verify panel
         run: |
           pnpm check:versions
