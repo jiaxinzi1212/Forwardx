@@ -140,17 +140,27 @@ function parseJson(raw: string): ZstaticImportResult | null {
 
 function parsePageText(raw: string): ZstaticImportResult {
   const nodes: ZstaticReferenceNode[] = [];
-  const hostPattern = /([a-z0-9.-]+\.ip\.zstaticcdn\.com(?::\d{1,5})?)/gi;
+  const hostPattern = /([a-z0-9.-]+\\.ip\\.zstaticcdn\\.com(?::\\d{1,5})?)/gi;
+  let previousHostEnd = 0;
   for (const match of raw.matchAll(hostPattern)) {
     const host = match[1];
     const index = match.index ?? 0;
-    const before = raw.slice(Math.max(0, index - 240), index);
-    const after = raw.slice(index + host.length, Math.min(raw.length, index + host.length + 100));
-    const context = before + " " + after;
-    const region = [...REGIONS].reverse().find(item => before.lastIndexOf(item) >= 0) || "未标注地区";
-    const carrier = carrierFrom(context + " " + host, null);
-    const asnMatch = context.match(/AS\s?(\d{3,6})/i);
+    // Only inspect the text since the previous node for this row's carrier
+    // label. Looking back across multiple rows can misclassify CU/CM as CT.
+    const rowContext = raw.slice(previousHostEnd, index);
+    const asnMatch = rowContext.match(/AS\\s?(\\d{3,6})/i);
     const asn = asnMatch ? "AS" + asnMatch[1] : null;
+    const carrier = carrierFrom(rowContext + " " + host, asn);
+    const prefix = raw.slice(0, index);
+    let region = "未标注地区";
+    let lastRegionIndex = -1;
+    for (const candidate of REGIONS) {
+      const candidateIndex = prefix.lastIndexOf(candidate);
+      if (candidateIndex > lastRegionIndex) {
+        lastRegionIndex = candidateIndex;
+        region = candidate;
+      }
+    }
     const node = makeNode({
       name: region + " " + CARRIER_LABELS[carrier],
       host,
@@ -160,6 +170,7 @@ function parsePageText(raw: string): ZstaticImportResult {
       sourceFormat: "zstatic-page-text",
     });
     if (node) nodes.push(node);
+    previousHostEnd = index + host.length;
   }
   return finalize(nodes, "zstatic-page-text");
 }
