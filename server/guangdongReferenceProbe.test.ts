@@ -81,3 +81,16 @@ test("ignores samples outside the requested time window and malformed JSONL line
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test("does not surface a stale latest.json sample outside the requested window", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fx-gd-probe-stale-"));
+  try {
+    await fs.writeFile(path.join(dir, "latest.json"), JSON.stringify(sample("2026-12-07T20:00:00.000Z")));
+    const result = await readGuangdongProbeView({ directory: dir, hours: 1, now: Date.parse("2026-12-08T01:42:00.000Z") });
+    assert.equal(result.available, false);
+    assert.equal(result.reason, "no_samples");
+    assert.equal(result.sampleCount, 0);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

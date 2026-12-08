@@ -191,8 +191,10 @@ export async function readGuangdongProbeView(input: {
   if (latestRaw) {
     try {
       const latest = normalizeSample(JSON.parse(latestRaw));
-      if (latest) samples.set(latest.observedAt, latest);
-      else invalidRecords++;
+      if (latest) {
+        const timestamp = Date.parse(latest.observedAt);
+        if (timestamp >= since && timestamp <= now + 60_000) samples.set(latest.observedAt, latest);
+      } else invalidRecords++;
     } catch {
       invalidRecords++;
     }
