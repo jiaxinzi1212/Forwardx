@@ -17,7 +17,7 @@ const ALIAS_KEY = "fx-network-monitor.aliases.v1";
 const POSITION_KEY = "fx-network-monitor.positions.v1";
 const DEFAULT_NODE_ALIASES: NodeAlias[] = [
   { name: "新加坡 Data", hostName: "新加坡-data", addresses: ["sg.2635144.xyz", "82.109.96.25"] },
-  { name: "美国·凤凰城", hostName: "美国-凤凰城", addresses: ["fhc.2635144.xyz"] },
+  { name: "美国·凤凰城", hostName: "美国-凤凰城", addresses: ["fhc.2635144.xyz", "198.134.25.8"] },
 ];
 const DEFAULT_ALIAS_TEXT = DEFAULT_NODE_ALIASES.map(item => [item.name, ...item.addresses].join(" | ")).join("\n");
 type Positions = Record<string, { x: number; y: number }>;
