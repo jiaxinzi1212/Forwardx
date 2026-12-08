@@ -316,10 +316,11 @@ export default function FxNetworkMonitorPage() {
                     const path = "M " + x1 + " " + y1 + " C " + (x1 + bend) + " " + y1 + ", " + (x2 - bend) + " " + y2 + ", " + x2 + " " + y2;
                     const color = edge.status === "success" ? "#10b981" : edge.status === "failed" ? "#ef4444" : edge.status === "stale" ? "#d97706" : "#94a3b8";
                     const visible = filter === "all" || (filter === "warning" && edge.status === "failed") || (filter === "unknown" && (edge.status === "unknown" || edge.status === "stale"));
+                    if (!visible) return null;
                     const midX = (x1 + x2) / 2;
                     const midY = (y1 + y2) / 2;
                     return (
-                      <g key={edge.id} opacity={visible ? 1 : 0.16}>
+                      <g key={edge.id}>
                         <title>{edge.label + "\n方向：MY-NAS 出站 → " + (guangdongTopology.nodes.find(node => node.id === edge.targetId)?.name || "广东参考目标")}</title>
                         <path d={path} fill="none" stroke={color} strokeWidth="2.5" strokeDasharray={edge.status === "stale" || edge.status === "unknown" ? "6 5" : undefined} markerEnd="url(#fx-topology-arrow)" />
                         <rect x={midX - 155} y={midY - 15} width="310" height="30" rx="10" fill="var(--card)" stroke={color} strokeOpacity="0.85" />
@@ -372,6 +373,7 @@ export default function FxNetworkMonitorPage() {
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-slate-400" />未探测 / 已过期 / 已停用</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />广东参考 TCP 成功</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />广东数据过期</span>
+            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-500" />广东参考 TCP 失败</span>
             <span className="ml-auto">两类探测方向独立统计 · 不混算延迟</span>
           </div>
         </CardContent>
