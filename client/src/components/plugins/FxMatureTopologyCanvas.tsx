@@ -320,14 +320,16 @@ export default function FxMatureTopologyCanvas(props: Props) {
   }, []);
 
   const vertical = stageWidth < 680;
-  const nodeLayoutKey = useMemo(() => nodes.map(node => `${node.id}:${node.name}:${node.role}`).join("|"), [nodes]);
-  const edgeLayoutKey = useMemo(() => bundles.map(bundle => `${bundle.sourceId}>${bundle.targetId}`).join("|"), [bundles]);
+  const nodeLayoutKey = useMemo(() => JSON.stringify(nodes.map(node => [node.id, node.name, node.role])), [nodes]);
+  const edgeLayoutKey = useMemo(() => JSON.stringify(bundles.map(bundle => [bundle.id, bundle.sourceId, bundle.targetId])), [bundles]);
   const layoutNodes = useMemo(
-    () => nodes.map(node => ({ id: node.id, name: node.name, role: node.role } as TopologyNode)),
+    () => (JSON.parse(nodeLayoutKey) as Array<[string, string, TopologyNode["role"]]>)
+      .map(([id, name, role]) => ({ id, name, role } as TopologyNode)),
     [nodeLayoutKey],
   );
   const layoutBundles = useMemo(
-    () => bundles.map(bundle => ({ id: bundle.id, sourceId: bundle.sourceId, targetId: bundle.targetId } as LinkBundle)),
+    () => (JSON.parse(edgeLayoutKey) as Array<[string, string, string]>)
+      .map(([id, sourceId, targetId]) => ({ id, sourceId, targetId } as LinkBundle)),
     [edgeLayoutKey],
   );
   const layout = useMemo(() => computeMatureLayout(layoutNodes, layoutBundles, vertical), [layoutNodes, layoutBundles, vertical]);
@@ -634,7 +636,7 @@ export default function FxMatureTopologyCanvas(props: Props) {
             </g>
 
             {edgeModels.map(model => {
-              const { bundle, geometry, color, tone, label, traffic, inSpec, outSpec, flowActive, flowTier } = model;
+              const { bundle, geometry, color, tone, label, inSpec, outSpec, flowActive, flowTier } = model;
               const active = selectedBundleId === bundle.id;
               const hovered = relatedBundleIds.has(bundle.id);
               const marker = tone === "critical" ? "fx-edge-arrow-bad" : tone === "warning" ? "fx-edge-arrow-warn" : tone === "normal" ? "fx-edge-arrow-normal" : "fx-edge-arrow-good";
