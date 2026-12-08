@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { autoLayout, buildTopology, bundleSummaryLabel, bundleTone, directionSummaryLabel, directionTone, edgeTone, groupEdges, parseNodeAliases, representativeProbe, summarizeProbeRows, NODE_HEIGHT, NODE_WIDTH, type TopologyNode, type TopologyEdge } from "./fxNetworkMonitorModel";
+import { autoLayout, buildTopology, buildTrafficRateMap, bundleSummaryLabel, bundleTone, directionSummaryLabel, directionTone, edgeTone, groupEdges, mergeNodeAliases, parseNodeAliases, representativeProbe, summarizeProbeRows, summarizeBundleTraffic, trafficFlowSpec, trafficFlowTier, NODE_HEIGHT, NODE_WIDTH, type TopologyNode, type TopologyEdge } from "./fxNetworkMonitorModel";
 
 const now = Date.parse("2026-12-07T09:00:00Z");
 const row = (minutes: number, latencyMs: number, probeCount = 5, probeSuccesses = 5) => ({recordedAt: new Date(now-minutes*60_000), latencyMs, probeCount, probeSuccesses});
@@ -103,4 +103,68 @@ test("direction health distinguishes stale, ICMP-only, and multiple TCP services
 test("alias configuration rejects ambiguous duplicate addresses",()=>{
   assert.throws(()=>parseNodeAliases("A | a.example.test\nB | a.example.test"),/重复/);
   assert.equal(parseNodeAliases("A | a.example.test | 192.0.2.1")[0].addresses.length,2);
+});
+
+
+test("built-in Singapore and Phoenix aliases merge domains and IPs into named managed hosts", () => {
+  const defaults = [
+    { name: "新加坡 Data", hostName: "新加坡-data", addresses: ["sg.2635144.xyz", "82.109.96.25"] },
+    { name: "美国·凤凰城", hostName: "美国-凤凰城", addresses: ["fhc.2635144.xyz"] },
+  ];
+  const custom = parseNodeAliases("新加坡 Data | sg.2635144.xyz | 82.109.96.25\n美国·凤凰城 | fhc.2635144.xyz");
+  const aliases = mergeNodeAliases(defaults, custom);
+  assert.equal(aliases.length, 2);
+  assert.equal(aliases[0].hostName, "新加坡-data");
+  assert.equal(aliases[1].hostName, "美国-凤凰城");
+
+  const hosts = [
+    { id: 10, name: "新加坡-data", ip: "82.109.96.25" },
+    { id: 11, name: "美国-凤凰城", ip: "198.51.100.10" },
+    { id: 12, name: "Entry", ip: "192.0.2.10" },
+  ];
+  const rules = [
+    { id: 1, hostId: 12, targetIp: "sg.2635144.xyz", targetPort: 443, protocol: "tcp" },
+    { id: 2, hostId: 12, targetIp: "82.109.96.25", targetPort: 8443, protocol: "tcp" },
+    { id: 3, hostId: 12, targetIp: "fhc.2635144.xyz", targetPort: 443, protocol: "tcp" },
+  ];
+  const result = buildTopology(hosts, rules, [], [], [], now, 1, aliases);
+  assert.equal(result.edges[0].targetId, "host:10");
+  assert.equal(result.edges[1].targetId, "host:10");
+  assert.equal(result.edges[2].targetId, "host:11");
+  assert.equal(result.nodes.find(node => node.id === "host:10")?.name, "新加坡 Data");
+  assert.equal(result.nodes.find(node => node.id === "host:11")?.name, "美国·凤凰城");
+});
+
+test("rule traffic samples become fresh bidirectional rates and stale samples stop animating", () => {
+  const samples = [
+    { ruleId: 1, hostId: 10, bytesIn: 100_000, bytesOut: 50_000, recordedAt: now - 10_000 },
+    { ruleId: 1, hostId: 10, bytesIn: 200_000, bytesOut: 100_000, recordedAt: now - 5_000 },
+    { ruleId: 2, hostId: 10, bytesIn: 500_000, bytesOut: 500_000, recordedAt: now - 60_000 },
+    { ruleId: 2, hostId: 10, bytesIn: 500_000, bytesOut: 500_000, recordedAt: now - 50_000 },
+  ];
+  const rates = buildTrafficRateMap(samples, now);
+  const rate = rates.get("1:10");
+  assert.ok(rate);
+  assert.equal(Math.round(rate.inKbps), 320);
+  assert.equal(Math.round(rate.outKbps), 160);
+  assert.equal(rates.has("2:10"), false);
+  assert.deepEqual(trafficFlowSpec(0), null);
+  assert.equal(trafficFlowTier(rate.totalKbps), "med");
+  const bundle = groupEdges([{ ...base, trafficRuleId: 1, sourceId: "host:10" }])[0];
+  const summary = summarizeBundleTraffic(bundle, 10, rates);
+  assert.equal(Math.round(summary.totalKbps), 480);
+});
+
+test("parent traffic identity deduplicates multiple managed child rules in one bundle", () => {
+  const samples = [
+    { ruleId: 99, hostId: 10, bytesIn: 100_000, bytesOut: 100_000, recordedAt: now - 10_000 },
+    { ruleId: 99, hostId: 10, bytesIn: 100_000, bytesOut: 100_000, recordedAt: now - 5_000 },
+  ];
+  const rates = buildTrafficRateMap(samples, now);
+  const bundle = groupEdges([
+    { ...base, id: "child:1", ruleId: 1, trafficRuleId: 99, sourceId: "host:10" },
+    { ...base, id: "child:2", ruleId: 2, trafficRuleId: 99, sourceId: "host:10" },
+  ])[0];
+  const summary = summarizeBundleTraffic(bundle, 10, rates);
+  assert.equal(Math.round(summary.totalKbps), 320);
 });
