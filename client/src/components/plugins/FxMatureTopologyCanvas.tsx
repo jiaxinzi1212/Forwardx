@@ -154,7 +154,7 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
   };
 }
 
-function buildVerticalEdgePath(x1: number, y1: number, x2: number, y2: number, laneRatio: number): Geometry {
+function buildVerticalEdgePath(x1: number, y1: number, x2: number, y2: number, _laneRatio: number): Geometry {
   const dy = y2 - y1;
   const c1y = y1 + Math.max(32, Math.abs(dy) * 0.45);
   const c2y = y2 - Math.max(32, Math.abs(dy) * 0.45);
@@ -249,7 +249,6 @@ function stateColor(node: TopologyNode) {
 }
 
 function getProbeLabel(bundle: LinkBundle) {
-  const tone = directionTone(bundle);
   return directionSummaryLabel(bundle) + (bundle.rules.length > 1 ? ` ×${bundle.rules.length}` : "");
 }
 
@@ -282,6 +281,7 @@ export default function FxMatureTopologyCanvas(props: Props) {
   const suppressClickRef = useRef(false);
   const [stageWidth, setStageWidth] = useState(1200);
   const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [hoverNodeId, setHoverNodeId] = useState("");
   const [hoverBundleId, setHoverBundleId] = useState("");
@@ -297,7 +297,9 @@ export default function FxMatureTopologyCanvas(props: Props) {
   }, []);
 
   const vertical = stageWidth < 680;
-  const layout = useMemo(() => computeMatureLayout(nodes, bundles, vertical), [nodes, bundles, vertical]);
+  const nodeLayoutKey = useMemo(() => nodes.map(node => `${node.id}:${node.name}:${node.role}`).join("|"), [nodes]);
+  const edgeLayoutKey = useMemo(() => bundles.map(bundle => `${bundle.sourceId}>${bundle.targetId}`).join("|"), [bundles]);
+  const layout = useMemo(() => computeMatureLayout(nodes, bundles, vertical), [nodeLayoutKey, edgeLayoutKey, vertical]);
   const positions = useMemo(() => {
     const result: Record<string, Point> = { ...layout.positions };
     if (!vertical) {
@@ -319,6 +321,7 @@ export default function FxMatureTopologyCanvas(props: Props) {
     const scale = Math.min(1.35, Math.max(stageWidth < 680 ? 0.22 : 0.28,
       (canvasWidth - padX) / Math.max(1, layout.width),
       (stageHeight - padY) / Math.max(1, layout.height)));
+    zoomRef.current = scale;
     setZoom(scale);
     setPan({
       x: (canvasWidth - layout.width * scale) / 2 - layout.minX * scale,
@@ -335,12 +338,12 @@ export default function FxMatureTopologyCanvas(props: Props) {
     const rect = svg?.getBoundingClientRect();
     const ox = clientX == null || !rect ? canvasWidth / 2 : clientX - rect.left;
     const oy = clientY == null || !rect ? stageHeight / 2 : clientY - rect.top;
-    setZoom(current => {
-      const next = Math.min(2.6, Math.max(0.14, current * factor));
-      const k = next / current;
-      setPan(previous => ({ x: ox - (ox - previous.x) * k, y: oy - (oy - previous.y) * k }));
-      return next;
-    });
+    const current = zoomRef.current;
+    const next = Math.min(2.6, Math.max(0.14, current * factor));
+    const k = next / current;
+    zoomRef.current = next;
+    setZoom(next);
+    setPan(previous => ({ x: ox - (ox - previous.x) * k, y: oy - (oy - previous.y) * k }));
   }, [canvasWidth, stageHeight]);
 
   const edgeModels = useMemo(() => {
@@ -489,6 +492,7 @@ export default function FxMatureTopologyCanvas(props: Props) {
         const midX = (a.x+b.x)/2 - rect.left, midY = (a.y+b.y)/2 - rect.top;
         const nextZoom = Math.min(2.6, Math.max(0.14, pinchRef.current.zoom * distance / pinchRef.current.distance));
         const factor = nextZoom / pinchRef.current.zoom;
+        zoomRef.current = nextZoom;
         setZoom(nextZoom);
         setPan({
           x: midX - (pinchRef.current.midX - pinchRef.current.pan.x) * factor,
@@ -598,7 +602,6 @@ export default function FxMatureTopologyCanvas(props: Props) {
               const { bundle, geometry, color, tone, label, traffic, inSpec, outSpec, flowActive, flowTier } = model;
               const active = selectedBundleId === bundle.id;
               const hovered = relatedBundleIds.has(bundle.id);
-              const source = nodeById.get(bundle.sourceId);
               const marker = tone === "critical" ? "fx-edge-arrow-bad" : tone === "warning" ? "fx-edge-arrow-warn" : tone === "normal" ? "fx-edge-arrow-normal" : "fx-edge-arrow-good";
               const labelText = label.length > 43 ? label.slice(0, 42) + "…" : label;
               const pillWidth = Math.max(176, Math.min(340, labelText.length * 7.1 + 24));
