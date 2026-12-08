@@ -74,7 +74,13 @@ export type NodeAlias = { name: string; addresses: string[]; hostName?: string }
 export function mergeNodeAliases(defaults: NodeAlias[], custom: NodeAlias[]): NodeAlias[] {
   const mergedCustom = custom.map(item => {
     const matchingDefault = defaults.find(candidate => candidate.addresses.some(address => item.addresses.includes(address)));
-    return { ...item, hostName: item.hostName || matchingDefault?.hostName };
+    return {
+      ...item,
+      // A custom display label must not discard other built-in identities
+      // (for example Phoenix's IP) that belong to the same managed VPS.
+      addresses: Array.from(new Set([...(matchingDefault?.addresses || []), ...item.addresses])),
+      hostName: item.hostName || matchingDefault?.hostName,
+    };
   });
   const customAddresses = new Set(mergedCustom.flatMap(item => item.addresses));
   return [
