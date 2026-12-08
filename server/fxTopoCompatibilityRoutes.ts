@@ -512,8 +512,9 @@ async function buildTrafficJson2(snapshot: ProbeSnapshot, afterSeconds: number) 
     }
     const index = indexes.get(`${number(row.ruleId)}:${number(row.hostId)}`);
     if (!index) continue;
-    values[index.inIndex] = Math.max(0, number(row.bytesIn)) * 8 / (bucketSeconds * 1000);
-    values[index.outIndex] = Math.max(0, number(row.bytesOut)) * 8 / (bucketSeconds * 1000);
+    // Netdata Topo Ping's parseTrafficJson converts bytes/sec to Kbps with * 8 / 1000.
+    values[index.inIndex] = Math.max(0, number(row.bytesIn)) / bucketSeconds;
+    values[index.outIndex] = Math.max(0, number(row.bytesOut)) / bucketSeconds;
   }
   const data = Array.from(timeMap.values()).sort((a, b) => number(a[0]) - number(b[0]));
   const nodeMap: Record<string, string> = {};
