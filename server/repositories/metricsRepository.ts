@@ -938,6 +938,93 @@ export async function insertTrafficStat(stat: InsertTrafficStat, options: { user
   await insertTrafficStatsBatch([{ stat, userId }]);
 }
 
+/**
+ * Return the newest raw Agent traffic deltas for the requested logical rules.
+ * Forward-group child rows are folded back to their parent rule while keeping
+ * the reporting host identity, so the topology can calculate per-host rates.
+ */
+export async function getLatestTrafficSamplesByRuleIds(ruleIds: number[], limitPerHost = 10) {
+  const db = await getDb();
+  if (!db) return [] as Array<{
+    ruleId: number; hostId: number; bytesIn: number; bytesOut: number; recordedAt: number;
+  }>;
+
+  const requestedRuleIds = Array.from(new Set(ruleIds
+    .map((id) => Number(id))
+    .filter((id) => Number.isInteger(id) && id > 0))).slice(0, 500);
+  if (requestedRuleIds.length === 0) return [];
+
+  const limit = Math.max(2, Math.min(10, Math.floor(Number(limitPerHost) || 10)));
+  const expanded = await expandTrafficQueryRuleIds(requestedRuleIds);
+  const queryRuleIds = expanded.queryRuleIds;
+  if (queryRuleIds.length === 0) return [];
+
+  const q = quoteIdentifier;
+  const rawRows: any[] = [];
+  // Keep each IN list below SQLite's conservative bind-parameter limit.
+  for (let offset = 0; offset < queryRuleIds.length; offset += 400) {
+    const batch = queryRuleIds.slice(offset, offset + 400);
+    const rows = await queryRaw<any>(
+      `SELECT latest.${q("ruleId")} AS ${q("ruleId")},
+              latest.${q("hostId")} AS ${q("hostId")},
+              latest.${q("bytesIn")} AS ${q("bytesIn")},
+              latest.${q("bytesOut")} AS ${q("bytesOut")},
+              latest.${q("recordedAt")} AS ${q("recordedAt")}
+         FROM (
+           SELECT ts.${q("ruleId")} AS ${q("ruleId")},
+                  ts.${q("hostId")} AS ${q("hostId")},
+                  ts.${q("bytesIn")} AS ${q("bytesIn")},
+                  ts.${q("bytesOut")} AS ${q("bytesOut")},
+                  ts.${q("recordedAt")} AS ${q("recordedAt")},
+                  ROW_NUMBER() OVER (
+                    PARTITION BY ts.${q("ruleId")}, ts.${q("hostId")}
+                    ORDER BY ts.${q("recordedAt")} DESC, ts.${q("id")} DESC
+                  ) AS ${q("sampleRank")}
+             FROM ${q("traffic_stats")} ts
+            WHERE ts.${q("ruleId")} IN (${batch.map(() => "?").join(",")})
+         ) latest
+        WHERE latest.${q("sampleRank")} <= ?
+        ORDER BY latest.${q("recordedAt")} ASC, latest.${q("ruleId")} ASC, latest.${q("hostId")} ASC`,
+      [...batch, limit],
+    );
+    rawRows.push(...rows);
+  }
+
+  // Agent batches can report several child rules for the same parent, host,
+  // and second. Sum those deltas into one sample before rate calculation.
+  const merged = new Map<string, {
+    ruleId: number; hostId: number; bytesIn: number; bytesOut: number; recordedAt: number;
+  }>();
+  for (const row of rawRows) {
+    const rawRuleId = Number(row.ruleId || 0);
+    const ruleId = expanded.parentByChildRuleId.get(rawRuleId) || rawRuleId;
+    const hostId = Number(row.hostId || 0);
+    const recordedAt = Number(row.recordedAt || 0);
+    if (ruleId <= 0 || hostId <= 0 || !Number.isFinite(recordedAt)) continue;
+    const key = `${ruleId}:${hostId}:${recordedAt}`;
+    const current = merged.get(key) || { ruleId, hostId, bytesIn: 0, bytesOut: 0, recordedAt };
+    current.bytesIn += Math.max(0, Number(row.bytesIn) || 0);
+    current.bytesOut += Math.max(0, Number(row.bytesOut) || 0);
+    merged.set(key, current);
+  }
+
+  const byRuleHost = new Map<string, Array<{
+    ruleId: number; hostId: number; bytesIn: number; bytesOut: number; recordedAt: number;
+  }>>();
+  for (const row of merged.values()) {
+    const key = `${row.ruleId}:${row.hostId}`;
+    const bucket = byRuleHost.get(key) || [];
+    bucket.push(row);
+    byRuleHost.set(key, bucket);
+  }
+
+  return Array.from(byRuleHost.values()).flatMap((bucket) =>
+    bucket.sort((a, b) => a.recordedAt - b.recordedAt).slice(-limit)
+  ).sort((a, b) =>
+    a.ruleId - b.ruleId || a.hostId - b.hostId || a.recordedAt - b.recordedAt
+  );
+}
+
 export async function cleanOldTrafficStats(retainHours: number = 72) {
   const db = await getDb();
   if (!db) return;
