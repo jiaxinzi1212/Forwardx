@@ -80,6 +80,9 @@ export default function FxNetworkMonitorPage() {
     { ruleIds: trafficRuleIds, limit: 10 },
     { enabled: trafficRuleIds.length > 0, staleTime: 5_000, refetchInterval: 10_000, refetchOnWindowFocus: false },
   );
+  const liveHostStatusQuery = trpc.fxNetworkMonitor.liveHostStatus.useQuery(undefined, {
+    staleTime: 5_000, refetchInterval: 10_000, refetchOnWindowFocus: false,
+  });
   const groupsQuery = trpc.forwardGroups.options.useQuery(undefined, { staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: false });
   const servicesQuery = trpc.hosts.probeServices.useQuery(undefined, { staleTime: 5_000, refetchInterval: 10_000, refetchOnWindowFocus: false });
   const services = (servicesQuery.data || []) as any[];
@@ -93,7 +96,17 @@ export default function FxNetworkMonitorPage() {
     { staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: false },
   );
 
-  const hosts = (hostsQuery.data || []) as any[];
+  const liveHostsById = useMemo(
+    () => new Map(((liveHostStatusQuery.data || []) as any[]).map(host => [number(host.id), host])),
+    [liveHostStatusQuery.data],
+  );
+  const hosts = useMemo(
+    () => ((hostsQuery.data || []) as any[]).map(host => {
+      const live = liveHostsById.get(number(host.id));
+      return live ? { ...host, isOnline: live.isOnline, lastHeartbeat: live.lastHeartbeat } : host;
+    }),
+    [hostsQuery.data, liveHostsById],
+  );
   const rules = (rulesQuery.data || []) as any[];
   const groups = (groupsQuery.data || []) as any[];
   const series = (seriesQuery.data || []) as any[];
@@ -134,12 +147,12 @@ export default function FxNetworkMonitorPage() {
   const probedEdges = bundles.filter(bundle => bundle.probes.some(probe => (probe.metric?.probeCount ?? 0) > 0)).length;
   const unknownEdges = bundles.filter(bundle => directionTone(bundle) === "unknown").length;
   const guangdongSuccessEdges = guangdongTopology.edges.filter(edge => edge.status === "success").length;
-  const hasProbeError = servicesQuery.isError || seriesQuery.isError || guangdongQuery.isError || trafficQuery.isError;
+  const hasProbeError = servicesQuery.isError || seriesQuery.isError || guangdongQuery.isError || trafficQuery.isError || liveHostStatusQuery.isError;
   const isLoading = hostsQuery.isLoading || rulesQuery.isLoading || groupsQuery.isLoading;
   const hasError = hostsQuery.isError || rulesQuery.isError || groupsQuery.isError;
 
   const refreshAll = async () => {
-    await Promise.all([hostsQuery.refetch(), rulesQuery.refetch(), groupsQuery.refetch(), servicesQuery.refetch(), seriesQuery.refetch(), trafficQuery.refetch(), guangdongQuery.refetch()]);
+    await Promise.all([hostsQuery.refetch(), rulesQuery.refetch(), groupsQuery.refetch(), servicesQuery.refetch(), seriesQuery.refetch(), trafficQuery.refetch(), liveHostStatusQuery.refetch(), guangdongQuery.refetch()]);
   };
 
   const probeBandTop = layout.height + 24;
