@@ -187,3 +187,13 @@ The Zstatic node-query directory is supported as a **reference-target catalogue*
 - The UI shows latest DNS resolution time and TCP handshake time separately, plus a 24-hour history chart. A missing mount produces an explicit unavailable state.
 - No probe worker token, panel token, Docker socket, or write permission is shared with the panel. The worker keeps outbound-only network access and writes only its own data directory.
 - This is still MY-NAS egress toward Guangdong reference targets. The NAS's configured Unicom access label remains unverified until its actual egress ASN/network is independently checked. It does not measure Telecom/Mobile users toward overseas VPS.
+
+
+## 12. v0.3.1 — integrate MY-NAS Guangdong probes into the topology
+
+- The home topology SVG now includes a separate lower probe band with one MY-NAS outbound source and three Guangdong Zstatic reference targets.
+- Three arrows are explicitly directed from MY-NAS to the reference targets. They are not connected to the VPS forwarding path and must not imply Telecom/Mobile-to-overseas-VPS measurements.
+- Edge labels show the latest TCP handshake and DNS resolution times separately. Fresh successful, fresh failed, stale and unavailable states have distinct visual treatments.
+- Probe data older than 15 minutes is shown as stale; it is never presented as current.
+- The detailed Guangdong history card remains below the topology but shares the same tRPC query/cache with the topology overlay.
+- The source network/carrier identity remains unverified. Guangdong Telecom/Unicom/Mobile labels describe the reference targets only.

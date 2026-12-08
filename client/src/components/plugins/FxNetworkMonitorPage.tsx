@@ -9,6 +9,7 @@ import { cn } from "@/lib/utils";
 import { useEffect } from "react";
 import FxZstaticNodeCatalog from "./FxZstaticNodeCatalog";
 import FxGuangdongProbeCard from "./FxGuangdongProbeCard";
+import { buildGuangdongProbeTopology } from "./fxGuangdongTopologyModel";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { autoLayout, buildTopology, directionSummaryLabel, directionTone, formatDate, formatMetric, groupEdges, hostOnline, number, parseNodeAliases, representativeProbe, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
 
@@ -74,11 +75,19 @@ export default function FxNetworkMonitorPage() {
     { serviceIds, hours: rangeHours },
     { enabled: serviceIds.length > 0, staleTime: 5_000, refetchInterval: 10_000, refetchOnWindowFocus: false },
   );
+  const guangdongQuery = trpc.fxNetworkMonitor.guangdongReference.useQuery(
+    { hours: 24 },
+    { staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: false },
+  );
 
   const hosts = (hostsQuery.data || []) as any[];
   const rules = (rulesQuery.data || []) as any[];
   const groups = (groupsQuery.data || []) as any[];
   const series = (seriesQuery.data || []) as any[];
+  const guangdongTopology = useMemo(
+    () => buildGuangdongProbeTopology(guangdongQuery.data, now),
+    [guangdongQuery.data, now],
+  );
   const topology = useMemo(
     () => buildTopology(hosts, rules, groups, services, series, now, rangeHours, aliases),
     [hosts, rules, groups, services, series, now, rangeHours, aliases],
@@ -107,18 +116,21 @@ export default function FxNetworkMonitorPage() {
   const abnormalEdges = bundles.filter(bundle => ["warning", "critical"].includes(directionTone(bundle))).length;
   const probedEdges = bundles.filter(bundle => bundle.probes.some(probe => (probe.metric?.probeCount ?? 0) > 0)).length;
   const unknownEdges = bundles.filter(bundle => directionTone(bundle) === "unknown").length;
-  const hasProbeError = servicesQuery.isError || seriesQuery.isError;
+  const guangdongSuccessEdges = guangdongTopology.edges.filter(edge => edge.status === "success").length;
+  const hasProbeError = servicesQuery.isError || seriesQuery.isError || guangdongQuery.isError;
   const isLoading = hostsQuery.isLoading || rulesQuery.isLoading || groupsQuery.isLoading;
   const hasError = hostsQuery.isError || rulesQuery.isError || groupsQuery.isError;
 
   const refreshAll = async () => {
-    await Promise.all([hostsQuery.refetch(), rulesQuery.refetch(), groupsQuery.refetch(), servicesQuery.refetch(), seriesQuery.refetch()]);
+    await Promise.all([hostsQuery.refetch(), rulesQuery.refetch(), groupsQuery.refetch(), servicesQuery.refetch(), seriesQuery.refetch(), guangdongQuery.refetch()]);
   };
 
+  const probeBandTop = layout.height + 24;
+  const svgHeight = layout.height + 460;
   const viewBoxWidth = WIDTH / zoom;
-  const viewBoxHeight = layout.height / zoom;
+  const viewBoxHeight = svgHeight / zoom;
   const viewBoxX = (WIDTH - viewBoxWidth) / 2;
-  const viewBoxY = (layout.height - viewBoxHeight) / 2;
+  const viewBoxY = (svgHeight - viewBoxHeight) / 2;
   const toSvgPoint = (event: React.PointerEvent<SVGGElement>) => {
     const svg = svgRef.current;
     const matrix = svg?.getScreenCTM();
@@ -155,20 +167,20 @@ export default function FxNetworkMonitorPage() {
           <div className="flex items-center gap-2">
             <Network className="h-5 w-5 text-primary" />
             <h2 className="text-xl font-semibold tracking-tight">FX Network Monitor</h2>
-            <Badge variant="outline">v0.3.0 · 参考节点预览</Badge>
+            <Badge variant="outline">v0.3.1 · 三网拓扑融合</Badge>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">多层级拓扑开发预览 · TCP / ICMP 独立统计 · Zstatic 参考节点导入（不自动探测）。</p>
+          <p className="mt-1 text-sm text-muted-foreground">ForwardX VPS 转发拓扑 + MY-NAS 广东三网参考探测 · 探测方向独立标注。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setManualPositions({})}><Maximize2 className="mr-1.5 h-4 w-4" />自动布局</Button>
           <Button variant="outline" size="sm" onClick={() => setZoom((value) => Math.max(0.75, Math.round((value - 0.1) * 10) / 10))}><ZoomOut className="h-4 w-4" /></Button>
           <Button variant="outline" size="sm" onClick={() => setZoom((value) => Math.min(1.35, Math.round((value + 0.1) * 10) / 10))}><ZoomIn className="h-4 w-4" /></Button>
-          <Button size="sm" onClick={() => void refreshAll()} disabled={hostsQuery.isFetching || rulesQuery.isFetching || groupsQuery.isFetching}><RefreshCw className={cn("mr-1.5 h-4 w-4", (hostsQuery.isFetching || rulesQuery.isFetching || groupsQuery.isFetching) && "animate-spin")} />刷新</Button>
+          <Button size="sm" onClick={() => void refreshAll()} disabled={hostsQuery.isFetching || rulesQuery.isFetching || groupsQuery.isFetching || guangdongQuery.isFetching}><RefreshCw className={cn("mr-1.5 h-4 w-4", (hostsQuery.isFetching || rulesQuery.isFetching || groupsQuery.isFetching || guangdongQuery.isFetching) && "animate-spin")} />刷新</Button>
         </div>
       </div>
 
       <div className="flex flex-wrap gap-x-5 gap-y-2 rounded-lg border border-border bg-card/70 px-4 py-2 text-sm">
-        <span>主机 <b>{onlineHosts}/{hosts.length}</b> 在线</span><span>启用规则 <b>{activeRules}/{rules.length}</b></span><span>监控方向 <b>{bundles.length}</b></span><span>窗口内有样本 <b>{probedEdges}</b></span><span className={abnormalEdges ? "text-destructive" : ""}>失败告警 <b>{abnormalEdges}</b></span><span className="text-muted-foreground">状态未知 <b>{unknownEdges}</b></span>
+        <span>主机 <b>{onlineHosts}/{hosts.length}</b> 在线</span><span>启用规则 <b>{activeRules}/{rules.length}</b></span><span>VPS 监控方向 <b>{bundles.length}</b></span><span>窗口内有样本 <b>{probedEdges}</b></span><span className={abnormalEdges ? "text-destructive" : ""}>VPS 失败告警 <b>{abnormalEdges}</b></span><span>广东参考链路 <b>{guangdongTopology.edges.length}</b></span><span className="text-muted-foreground">广东近期成功 <b>{guangdongSuccessEdges}/3</b></span><span className="text-muted-foreground">VPS 状态未知 <b>{unknownEdges}</b></span>
       </div>
       {hasProbeError && <p className="rounded border border-amber-500/50 p-2 text-sm">探测 API 请求失败，当前探测状态不能作为实时结果。</p>}
       <details className="rounded-lg border border-border bg-card/60 px-4 py-2 text-sm">
@@ -201,7 +213,7 @@ export default function FxNetworkMonitorPage() {
             ) : hasError ? (
               <div className="flex h-full items-center justify-center text-sm text-destructive"><AlertTriangle className="mr-2 h-4 w-4" />读取主机、规则或转发组失败，请检查当前账号权限。</div>
             ) : (
-              <svg ref={svgRef} viewBox={viewBoxX + " " + viewBoxY + " " + viewBoxWidth + " " + viewBoxHeight} className="block min-w-[1000px] w-full touch-none" style={{ height: Math.max(500, Math.round(layout.height * 0.72)) }} role="img" aria-label="ForwardX 网络拓扑">
+              <svg ref={svgRef} viewBox={viewBoxX + " " + viewBoxY + " " + viewBoxWidth + " " + viewBoxHeight} className="block min-w-[1000px] w-full touch-none" style={{ height: Math.max(620, Math.round(svgHeight * 0.72)) }} role="img" aria-label="ForwardX VPS 转发拓扑与 MY-NAS 广东参考探测拓扑">
                 <defs>
                   <pattern id="fx-topology-grid" width="24" height="24" patternUnits="userSpaceOnUse">
                     <circle cx="2" cy="2" r="1" fill="var(--muted-foreground)" opacity="0.22" />
@@ -210,7 +222,7 @@ export default function FxNetworkMonitorPage() {
                     <path d="M0,0 L8,4 L0,8 z" fill="context-stroke" />
                   </marker>
                 </defs>
-                <rect x="0" y="0" width={WIDTH} height={layout.height} fill="url(#fx-topology-grid)" />
+                <rect x="0" y="0" width={WIDTH} height={svgHeight} fill="url(#fx-topology-grid)" />
                 <text x="48" y="35" fontSize="16" fontWeight="600" fill="var(--muted-foreground)">入口 / 探测源</text>
                 {layout.hasRelays && <text x="594" y="35" fontSize="16" fontWeight="600" fill="var(--muted-foreground)">中转</text>}
                 <text x="1140" y="35" fontSize="16" fontWeight="600" fill="var(--muted-foreground)">落地 / 目标</text>
@@ -287,6 +299,68 @@ export default function FxNetworkMonitorPage() {
                     </g>
                   );
                 })}
+                <g aria-label="MY-NAS 到广东三网参考目标的出站探测">
+                  <line x1="36" x2={WIDTH - 36} y1={probeBandTop} y2={probeBandTop} stroke="var(--border)" strokeDasharray="6 5" />
+                  <text x="48" y={probeBandTop + 28} fontSize="16" fontWeight="600" fill="var(--foreground)">广东三网参考探测 · MY-NAS 出站</text>
+                  <text x="48" y={probeBandTop + 50} fontSize="12" fill="var(--muted-foreground)">三条独立 TCP/80 测量方向；广东运营商标签仅描述参考目标，不代表电信 / 移动探测源</text>
+                  {guangdongTopology.edges.map((edge, index) => {
+                    const sourceX = 48;
+                    const sourceY = probeBandTop + 156;
+                    const targetX = 1140;
+                    const targetY = probeBandTop + 36 + index * 120;
+                    const x1 = sourceX + NODE_WIDTH;
+                    const y1 = sourceY + NODE_HEIGHT / 2 + (index - 1) * 18;
+                    const x2 = targetX;
+                    const y2 = targetY + NODE_HEIGHT / 2;
+                    const bend = Math.max(120, (x2 - x1) * 0.42);
+                    const path = "M " + x1 + " " + y1 + " C " + (x1 + bend) + " " + y1 + ", " + (x2 - bend) + " " + y2 + ", " + x2 + " " + y2;
+                    const color = edge.status === "success" ? "#10b981" : edge.status === "failed" ? "#ef4444" : edge.status === "stale" ? "#d97706" : "#94a3b8";
+                    const visible = filter === "all" || (filter === "warning" && edge.status === "failed") || (filter === "unknown" && (edge.status === "unknown" || edge.status === "stale"));
+                    const midX = (x1 + x2) / 2;
+                    const midY = (y1 + y2) / 2;
+                    return (
+                      <g key={edge.id} opacity={visible ? 1 : 0.16}>
+                        <title>{edge.label + "\n方向：MY-NAS 出站 → " + (guangdongTopology.nodes.find(node => node.id === edge.targetId)?.name || "广东参考目标")}</title>
+                        <path d={path} fill="none" stroke={color} strokeWidth="2.5" strokeDasharray={edge.status === "stale" || edge.status === "unknown" ? "6 5" : undefined} markerEnd="url(#fx-topology-arrow)" />
+                        <rect x={midX - 155} y={midY - 15} width="310" height="30" rx="10" fill="var(--card)" stroke={color} strokeOpacity="0.85" />
+                        <text x={midX} y={midY + 4} textAnchor="middle" fontSize="12" fontWeight="500" fill="var(--foreground)">{edge.label}</text>
+                      </g>
+                    );
+                  })}
+                  {(() => {
+                    const source = guangdongTopology.nodes[0];
+                    const pointY = probeBandTop + 156;
+                    const statusColor = source.status === "sampling" ? "#10b981" : source.status === "stale" ? "#d97706" : "#94a3b8";
+                    return (
+                      <g>
+                        <rect x="48" y={pointY} width={NODE_WIDTH} height={NODE_HEIGHT} rx="14" fill="var(--card)" stroke={statusColor} strokeWidth="1.8" />
+                        <circle cx="66" cy={pointY + 24} r="5" fill={statusColor} />
+                        <text x="80" y={pointY + 29} fontSize="16" fontWeight="600" fill="var(--foreground)">MY-NAS</text>
+                        <text x="64" y={pointY + 54} fontSize="13" fill="var(--muted-foreground)">探测源 · 联通出口声明</text>
+                        <text x="64" y={pointY + 78} fontSize="12" fill="var(--muted-foreground)">运营商归属未核验</text>
+                        <rect x={48 + NODE_WIDTH - 78} y={pointY + 39} width="66" height="21" rx="10" fill={statusColor} opacity="0.95" />
+                        <text x={48 + NODE_WIDTH - 45} y={pointY + 54} textAnchor="middle" fontSize="11" fill="#ffffff">{source.statusLabel}</text>
+                      </g>
+                    );
+                  })()}
+                  {guangdongTopology.nodes.slice(1).map((node, index) => {
+                    const pointY = probeBandTop + 36 + index * 120;
+                    const statusColor = node.status === "sampling" ? "#10b981" : node.status === "failed" ? "#ef4444" : node.status === "stale" ? "#d97706" : "#94a3b8";
+                    const visible = filter === "all" || guangdongTopology.edges[index].status === "failed" && filter === "warning" || ["unknown", "stale"].includes(guangdongTopology.edges[index].status) && filter === "unknown";
+                    return (
+                      <g key={node.id} opacity={visible ? 1 : 0.55}>
+                        <rect x="1140" y={pointY} width={NODE_WIDTH} height={NODE_HEIGHT} rx="14" fill="var(--card)" stroke={statusColor} strokeWidth="1.5" />
+                        <circle cx="1158" cy={pointY + 24} r="5" fill={statusColor} />
+                        <text x="1172" y={pointY + 29} fontSize="16" fontWeight="600" fill="var(--foreground)">{node.name}</text>
+                        <text x="1156" y={pointY + 54} fontSize="13" fill="var(--muted-foreground)">Zstatic 参考目标 · TCP/80</text>
+                        <text x="1156" y={pointY + 78} fontSize="12" fill="var(--muted-foreground)">{node.address.length > 30 ? node.address.slice(0, 29) + "…" : node.address}</text>
+                        <rect x={1140 + NODE_WIDTH - 78} y={pointY + 39} width="66" height="21" rx="10" fill={statusColor} opacity="0.95" />
+                        <text x={1140 + NODE_WIDTH - 45} y={pointY + 54} textAnchor="middle" fontSize="11" fill="#ffffff">{node.statusLabel}</text>
+                      </g>
+                    );
+                  })}
+                  <text x="48" y={probeBandTop + 414} fontSize="11" fill="var(--muted-foreground)">测量方向：MY-NAS → 广东参考目标 · TCP 握手耗时，不等同于广东运营商 → 海外 VPS 的链路质量</text>
+                </g>
                 {!topology.edges.length && <text x={WIDTH / 2} y={layout.height / 2} textAnchor="middle" fill="var(--muted-foreground)" fontSize="16">暂无可绘制的转发规则</text>}
               </svg>
             )}
@@ -337,7 +411,14 @@ export default function FxNetworkMonitorPage() {
         </Card>
       )}
 
-      <FxGuangdongProbeCard />
+      <FxGuangdongProbeCard
+        view={guangdongQuery.data}
+        isLoading={guangdongQuery.isLoading}
+        isError={guangdongQuery.isError}
+        errorMessage={guangdongQuery.error?.message}
+        isFetching={guangdongQuery.isFetching}
+        onRefresh={() => void guangdongQuery.refetch()}
+      />
 
       <FxZstaticNodeCatalog />
 

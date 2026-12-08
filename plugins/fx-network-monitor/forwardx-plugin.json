@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "fx-network-monitor",
   "name": "FX Network Monitor",
-  "version": "0.3.0",
-  "description": "多层级网络拓扑、ForwardX 探测数据与公共参考节点目录的监控开发预览。",
-  "detailsMarkdown": "**FX Network Monitor v0.3.0 开发预览。**\n\n在 v0.2.0 的 ForwardX 主机 / 转发规则拓扑基础上，增加亚洲与美国多层级全互通候选拓扑模型，以及 Zstatic 公共参考节点目录的文本 / JSON 导入预览、运营商与 IPv4/IPv6 筛选。\n\nZstatic 节点仅作为参考目标，不是电信、联通、移动探测来源。当前导入仅供个人测试与研究预览，不会自动 Ping / TCPing、创建 ForwardX 探测任务或修改转发配置。",
+  "version": "0.3.1",
+  "description": "ForwardX VPS 转发拓扑与 MY-NAS 广东三网参考探测融合展示。",
+  "detailsMarkdown": "**FX Network Monitor v0.3.1 开发预览。**\n\n在 ForwardX VPS 入口 / 中转 / 落地拓扑中增加 MY-NAS 出站到广东电信、联通、移动 Zstatic 参考目标的三条独立 TCP 探测方向。拓扑与详情曲线共用只读探测数据接口。\n\n广东电信、联通、移动仅表示参考目标标签，不代表这些运营商是探测来源。MY-NAS 出站网络归属仍未核验；该数据不代表广东运营商到海外 VPS 的链路质量。",
   "author": "jiaxinzi1212",
   "releaseDate": "2026-12-07",
-  "updatedAt": "2026-12-07",
-  "changelog": "v0.3.0 开发预览：多区域多层级拓扑模型；Zstatic 参考节点目录导入与筛选；明确区分参考目标与真实探测来源；新增解析校验和自动化测试。",
+  "updatedAt": "2026-12-08",
+  "changelog": "v0.3.1：将 MY-NAS 广东三网参考探测源与三个参考目标正式绘制进首页网络拓扑；实时显示 TCP / DNS 耗时与新鲜度；详情区与拓扑共用一个查询；新增拓扑方向和状态单元测试。",
   "tags": [
     "network",
     "topology",
@@ -40,9 +40,9 @@
     {
       "id": "topology",
       "title": "网络拓扑",
-      "description": "多层级线路拓扑、ForwardX 探测数据与 Zstatic 参考节点预览。",
+      "description": "ForwardX VPS 转发拓扑与 MY-NAS 广东三网参考探测融合展示。",
       "contentType": "markdown",
-      "content": "FX Network Monitor v0.3.0\n\n多层级网络拓扑开发预览。Zstatic 参考节点仅供个人测试与研究，不会自动发起探测。"
+      "content": "FX Network Monitor v0.3.1\n\n首页拓扑同时展示 ForwardX VPS 转发关系与 MY-NAS → 广东三网 Zstatic 参考目标的独立探测方向。运营商归属未核验。"
     }
   ]
 }

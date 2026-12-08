@@ -7,6 +7,7 @@ on:
       - main
       - feat/fx-network-topology-v0.2.0
       - feat/fx-network-monitor-v0.3.0
+      - feat/fx-network-monitor-v0.3.1
   workflow_dispatch:
 
 permissions:
@@ -119,7 +120,7 @@ jobs:
         run: node --import tsx --test server/guangdongReferenceProbe.test.ts
 
       - name: Verify network topology model
-        run: node --import tsx --test client/src/components/plugins/fxNetworkMonitorModel.test.ts client/src/components/plugins/fxNetworkMonitorV3Model.test.ts client/src/components/plugins/fxZstaticNodeCatalog.test.ts
+        run: node --import tsx --test client/src/components/plugins/fxNetworkMonitorModel.test.ts client/src/components/plugins/fxNetworkMonitorV3Model.test.ts client/src/components/plugins/fxZstaticNodeCatalog.test.ts client/src/components/plugins/fxGuangdongTopologyModel.test.ts
 
       - name: Verify panel
         run: |

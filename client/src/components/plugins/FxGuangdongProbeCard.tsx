@@ -2,7 +2,6 @@ import { Activity, RefreshCw, ShieldAlert, Wifi, WifiOff } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { trpc } from "@/lib/trpc";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 
 function ms(value: number | null | undefined) {
@@ -14,12 +13,18 @@ function clock(value: string) {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
 
-export default function FxGuangdongProbeCard() {
-  const query = trpc.fxNetworkMonitor.guangdongReference.useQuery(
-    { hours: 24 },
-    { staleTime: 30_000, refetchInterval: 60_000, refetchOnWindowFocus: false },
-  );
-  const view = query.data;
+import type { GuangdongProbeViewData } from "./fxGuangdongTopologyModel";
+
+type Props = {
+  view: GuangdongProbeViewData | undefined;
+  isLoading: boolean;
+  isError: boolean;
+  errorMessage?: string;
+  isFetching: boolean;
+  onRefresh: () => void;
+};
+
+export default function FxGuangdongProbeCard({ view, isLoading, isError, errorMessage, isFetching, onRefresh }: Props) {
   const targets = view?.latest?.targets || [];
   const latestAt = view?.latest?.observedAt;
 
@@ -27,17 +32,17 @@ export default function FxGuangdongProbeCard() {
     <Card className="border-border/70">
       <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
         <div className="space-y-1">
-          <CardTitle className="flex items-center gap-2 text-base"><Activity className="h-4 w-4"/>广东三网参考探测</CardTitle>
-          <p className="text-xs text-muted-foreground">MY-NAS 实际出站 → 广东 Zstatic 参考目标 · TCP IPv4 握手</p>
+          <CardTitle className="flex items-center gap-2 text-base"><Activity className="h-4 w-4"/>广东三网探测详情</CardTitle>
+          <p className="text-xs text-muted-foreground">与上方拓扑中的 MY-NAS 出站参考链路对应 · TCP IPv4 握手</p>
         </div>
-        <Button size="icon" variant="outline" onClick={() => void query.refetch()} disabled={query.isFetching} aria-label="刷新广东探测数据">
-          <RefreshCw className={"h-4 w-4 " + (query.isFetching ? "animate-spin" : "")}/>
+        <Button size="icon" variant="outline" onClick={onRefresh} disabled={isFetching} aria-label="刷新广东探测数据">
+          <RefreshCw className={"h-4 w-4 " + (isFetching ? "animate-spin" : "")}/>
         </Button>
       </CardHeader>
       <CardContent className="space-y-3">
-        {query.isLoading && <p className="text-sm text-muted-foreground">正在读取 NAS 探测记录…</p>}
-        {query.isError && <p className="text-sm text-destructive">读取探测数据失败：{query.error.message}</p>}
-        {!query.isLoading && !query.isError && !view?.available && (
+        {isLoading && <p className="text-sm text-muted-foreground">正在读取 NAS 探测记录…</p>}
+        {isError && <p className="text-sm text-destructive">读取探测数据失败：{(errorMessage || "未知错误")}</p>}
+        {!isLoading && !isError && !view?.available && (
           <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 p-3 text-sm">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600"/>
             <div><p className="font-medium">尚未接入 NAS 探测数据目录</p><p className="mt-1 text-xs text-muted-foreground">需要在测试面板容器中以只读方式挂载 Worker 的 data 目录。{view?.reason === "not_mounted" ? "当前容器没有该挂载。" : ""}</p></div>
