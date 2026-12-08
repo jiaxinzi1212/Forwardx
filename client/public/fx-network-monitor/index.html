@@ -4149,7 +4149,7 @@
     try {
       const res = await fetch('/api/probes/' + encodeURIComponent(key), {
         method:'DELETE',
-        headers:probeMgr.token ? {'Authorization':'Bearer ' + probeMgr.token} : {}
+        headers:apiAuthHeaders()
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
