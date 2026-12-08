@@ -3,12 +3,12 @@
   "id": "fx-network-monitor",
   "name": "FX Network Monitor",
   "version": "0.3.2",
-  "description": "ForwardX 原生转发拓扑、双向实时流量动画、VPS 探测与 MY-NAS 广东三网参考探测融合展示。",
-  "detailsMarkdown": "**FX Network Monitor v0.3.2 开发预览。**\n\n基于 ForwardX 原生规则级流量采样展示上下行速率，并使用双向 SVG 流动粒子呈现有新鲜样本的真实流量。集成入口 / 中转 / 落地拓扑、TCP / ICMP 探测，以及 MY-NAS 到广东三网 Zstatic 参考目标的独立探测方向。\n\n默认节点别名：`sg.2635144.xyz` 为新加坡 Data，`fhc.2635144.xyz` 为美国·凤凰城。别名仅用于同一主机身份归并，不会更改 ForwardX 主机数据。主机在线状态和流量来自正式 ForwardX SQLite 的只读快照。\n\n广东电信、联通、移动仅表示参考目标标签，不代表这些运营商是探测来源。MY-NAS 出站网络归属仍未核验；该数据不代表广东运营商到海外 VPS 的链路质量。",
+  "description": "ForwardX 原生转发拓扑、双向实时流量动画、主机在线状态与 TCP / ICMP 探针监控。",
+  "detailsMarkdown": "**FX Network Monitor v0.3.2。**\n\n直接读取当前 ForwardX 面板数据库中的原生转发规则流量、主机在线状态和探测数据，不使用独立数据库、外部流量导出服务或额外 Agent。\n\n复用 Netdata Topo Ping 的 MIT 拓扑画布经验：多跳 DAG 自动布局、曲线与绕行连线、双向 SVG 流量粒子、速率联动、拖拽、缩放、悬浮高亮和链路详情。保留 MIT 原作者署名，见 `THIRD_PARTY_NOTICES.md`。\n\n默认节点别名：`sg.2635144.xyz` 为新加坡 Data，`fhc.2635144.xyz` 为美国·凤凰城。VPS 健康在线状态直接使用 ForwardX 原生主机状态。探测使用 ForwardX 已配置的 TCPing / ICMP Ping 服务。",
   "author": "jiaxinzi1212",
   "releaseDate": "2026-12-08",
   "updatedAt": "2026-12-08",
-  "changelog": "v0.3.2：接入 ForwardX 原生 ruleId/hostId 流量采样，按真实采样间隔计算上下行速率；双向 SVG 流动粒子随速率变化，数据过期停止动画；新增新加坡 Data 与美国凤凰城默认节点别名；通过正式数据库只读快照同步实时主机心跳状态。",
+  "changelog": "v0.3.2：复用成熟 MIT 拓扑画布交互；流量直接读取当前 ForwardX 数据库；主机在线状态直接读取 ForwardX hosts.options；仅使用 ForwardX 原生 TCPing / ICMP Ping 探针；移除广东三网独立 Worker、外部 JSON 流量桥和重复主机状态服务。",
   "tags": [
     "network",
     "topology",
@@ -40,9 +40,9 @@
     {
       "id": "topology",
       "title": "网络拓扑",
-      "description": "ForwardX 原生转发拓扑、双向实时流量动画、VPS 探测与 MY-NAS 广东三网参考探测融合展示。",
+      "description": "ForwardX 原生多跳转发拓扑、双向实时流量动画、主机在线状态与 TCP / ICMP 探针。",
       "contentType": "markdown",
-      "content": "FX Network Monitor v0.3.2\n\n首页拓扑使用 ForwardX 原生规则流量驱动双向动画；新加坡 Data 与美国·凤凰城默认别名归并；MY-NAS → 广东三网 Zstatic 参考目标保持独立探测方向。广东运营商归属未核验。"
+      "content": "FX Network Monitor v0.3.2\n\n直接读取当前 ForwardX 数据库中的规则流量和主机在线状态；使用 ForwardX 原生 TCPing / ICMP Ping 探针；复用成熟拓扑画布的 DAG 自动布局、曲线绕行、双向粒子、拖拽缩放和悬浮交互。默认节点别名：新加坡 Data、美国·凤凰城。"
     }
   ]
 }
