@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "fx-network-monitor",
   "name": "FX Network Monitor",
-  "version": "0.3.1",
-  "description": "ForwardX VPS 转发拓扑与 MY-NAS 广东三网参考探测融合展示。",
-  "detailsMarkdown": "**FX Network Monitor v0.3.1 开发预览。**\n\n在 ForwardX VPS 入口 / 中转 / 落地拓扑中增加 MY-NAS 出站到广东电信、联通、移动 Zstatic 参考目标的三条独立 TCP 探测方向。拓扑与详情曲线共用只读探测数据接口。\n\n广东电信、联通、移动仅表示参考目标标签，不代表这些运营商是探测来源。MY-NAS 出站网络归属仍未核验；该数据不代表广东运营商到海外 VPS 的链路质量。",
+  "version": "0.3.2",
+  "description": "ForwardX 原生转发拓扑、双向实时流量动画、VPS 探测与 MY-NAS 广东三网参考探测融合展示。",
+  "detailsMarkdown": "**FX Network Monitor v0.3.2 开发预览。**\n\n基于 ForwardX 原生规则级流量采样展示上下行速率，并使用双向 SVG 流动粒子呈现有新鲜样本的真实流量。集成入口 / 中转 / 落地拓扑、TCP / ICMP 探测，以及 MY-NAS 到广东三网 Zstatic 参考目标的独立探测方向。\n\n默认节点别名：`sg.2635144.xyz` 为新加坡 Data，`fhc.2635144.xyz` 为美国·凤凰城。别名仅用于同一主机身份归并，不会更改 ForwardX 主机数据。\n\n广东电信、联通、移动仅表示参考目标标签，不代表这些运营商是探测来源。MY-NAS 出站网络归属仍未核验；该数据不代表广东运营商到海外 VPS 的链路质量。",
   "author": "jiaxinzi1212",
   "releaseDate": "2026-12-08",
   "updatedAt": "2026-12-08",
-  "changelog": "v0.3.1：将 MY-NAS 广东三网参考探测源与三个参考目标正式绘制进首页网络拓扑；实时显示 TCP / DNS 耗时与新鲜度；详情区与拓扑共用一个查询；新增拓扑方向和状态单元测试。",
+  "changelog": "v0.3.2：接入 ForwardX 原生 ruleId/hostId 流量采样，按真实采样间隔计算上下行速率；双向 SVG 流动粒子随速率变化，数据过期停止动画；新增新加坡 Data 与美国凤凰城默认节点别名和身份归并测试。",
   "tags": [
     "network",
     "topology",
@@ -40,9 +40,9 @@
     {
       "id": "topology",
       "title": "网络拓扑",
-      "description": "ForwardX VPS 转发拓扑与 MY-NAS 广东三网参考探测融合展示。",
+      "description": "ForwardX 原生转发拓扑、双向实时流量动画、VPS 探测与 MY-NAS 广东三网参考探测融合展示。",
       "contentType": "markdown",
-      "content": "FX Network Monitor v0.3.1\n\n首页拓扑同时展示 ForwardX VPS 转发关系与 MY-NAS → 广东三网 Zstatic 参考目标的独立探测方向。运营商归属未核验。"
+      "content": "FX Network Monitor v0.3.2\n\n首页拓扑使用 ForwardX 原生规则流量驱动双向动画；新加坡 Data 与美国·凤凰城默认别名归并；MY-NAS → 广东三网 Zstatic 参考目标保持独立探测方向。广东运营商归属未核验。"
     }
   ]
 }
