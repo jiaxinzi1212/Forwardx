@@ -26,6 +26,7 @@ export type TopologyNode = {
 export type TopologyEdge = {
   id: string;
   ruleId: number;
+  trafficRuleId?: number;
   name: string;
   sourceId: string;
   targetId: string;
@@ -255,6 +256,7 @@ export function buildTopology(hosts: any[], rules: any[], groups: any[], service
       edges.push({
         id: "rule:" + number(rule.id) + ":host:" + source.hostId,
         ruleId: number(rule.id),
+        trafficRuleId: number(rule.forwardGroupRuleId) > 0 ? number(rule.forwardGroupRuleId) : number(rule.id),
         name: text(rule.name) || "规则 #" + number(rule.id),
         sourceId,
         targetId,
@@ -537,7 +539,7 @@ export function summarizeBundleTraffic(
   let outKbps = 0;
   const seen = new Set<string>();
   for (const rule of bundle.rules) {
-    const key = number(rule.ruleId) + ":" + number(sourceHostId);
+    const key = number(rule.trafficRuleId || rule.ruleId) + ":" + number(sourceHostId);
     if (seen.has(key)) continue;
     seen.add(key);
     const rate = rates.get(key);
@@ -546,7 +548,7 @@ export function summarizeBundleTraffic(
     outKbps += rate.outKbps;
   }
   const recordedAt = Math.max(0, ...bundle.rules.map(rule =>
-    rates.get(number(rule.ruleId) + ":" + number(sourceHostId))?.recordedAt || 0
+    rates.get(number(rule.trafficRuleId || rule.ruleId) + ":" + number(sourceHostId))?.recordedAt || 0
   ));
   return { inKbps, outKbps, totalKbps: inKbps + outKbps, recordedAt: recordedAt || 0 };
 }
