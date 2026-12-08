@@ -72,10 +72,14 @@ function hostAddresses(host: any): string[] {
 export type NodeAlias = { name: string; addresses: string[]; hostName?: string };
 
 export function mergeNodeAliases(defaults: NodeAlias[], custom: NodeAlias[]): NodeAlias[] {
-  const customAddresses = new Set(custom.flatMap(item => item.addresses));
+  const mergedCustom = custom.map(item => {
+    const matchingDefault = defaults.find(candidate => candidate.addresses.some(address => item.addresses.includes(address)));
+    return { ...item, hostName: item.hostName || matchingDefault?.hostName };
+  });
+  const customAddresses = new Set(mergedCustom.flatMap(item => item.addresses));
   return [
     ...defaults.filter(item => !item.addresses.some(address => customAddresses.has(address))),
-    ...custom,
+    ...mergedCustom,
   ];
 }
 
