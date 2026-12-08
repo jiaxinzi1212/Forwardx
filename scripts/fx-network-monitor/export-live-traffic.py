@@ -80,6 +80,27 @@ def export_once(database: Path, output: Path, lookback_seconds: int, samples_per
             }
             for row in rows
         ]
+
+        # Keep the monitor's host-online badges in sync with the live panel.
+        # Match ForwardX's shared HOST_ONLINE_TTL_MS policy (150 seconds),
+        # but export only ID, online state and heartbeat timestamp.
+        host_rows = connection.execute(
+            """
+            SELECT id, isOnline, lastHeartbeat
+            FROM hosts
+            ORDER BY id ASC
+            """
+        ).fetchall()
+        hosts = []
+        for row in host_rows:
+            host_id = int(row["id"])
+            last_heartbeat = int(row["lastHeartbeat"]) if row["lastHeartbeat"] is not None else None
+            online = bool(row["isOnline"]) and last_heartbeat is not None and (now - last_heartbeat) <= 150
+            hosts.append({
+                "id": host_id,
+                "isOnline": online,
+                "lastHeartbeat": last_heartbeat,
+            })
     finally:
         connection.close()
 
@@ -87,6 +108,7 @@ def export_once(database: Path, output: Path, lookback_seconds: int, samples_per
         "generatedAt": int(time.time()),
         "source": "forwardx-sqlite-read-only",
         "samples": samples,
+        "hosts": hosts,
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_name(output.name + ".tmp")
