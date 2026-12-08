@@ -77,7 +77,7 @@ export default function FxNetworkMonitorPage() {
     .map(rule => number(rule.forwardGroupRuleId) > 0 ? number(rule.forwardGroupRuleId) : number(rule.id))
     .filter(id => id > 0))), [rulesQuery.data]);
   const trafficQuery = trpc.fxNetworkMonitor.trafficSamples.useQuery(
-    { ruleIds: trafficRuleIds, limit: 2 },
+    { ruleIds: trafficRuleIds, limit: 10 },
     { enabled: trafficRuleIds.length > 0, staleTime: 5_000, refetchInterval: 10_000, refetchOnWindowFocus: false },
   );
   const groupsQuery = trpc.forwardGroups.options.useQuery(undefined, { staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: false });
