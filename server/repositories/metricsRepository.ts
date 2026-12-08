@@ -1025,6 +1025,74 @@ export async function getLatestTrafficSamplesByRuleIds(ruleIds: number[], limitP
   );
 }
 
+/**
+ * Return ForwardX traffic deltas bucketed for the original Netdata Topo Ping
+ * frontend. Group-child rule samples are folded into their parent rule while
+ * preserving the reporting host, using the same rule expansion as live rates.
+ */
+export async function getTrafficHistorySamplesByRuleIds(
+  ruleIds: number[],
+  since: Date,
+  bucketSeconds = 10,
+) {
+  const db = await getDb();
+  if (!db) return [] as Array<{
+    ruleId: number; hostId: number; bytesIn: number; bytesOut: number; recordedAt: number;
+  }>;
+  const requestedRuleIds = Array.from(new Set((ruleIds || [])
+    .map((id) => Number(id))
+    .filter((id) => Number.isInteger(id) && id > 0))).slice(0, 500);
+  if (requestedRuleIds.length === 0) return [];
+
+  const expanded = await expandTrafficQueryRuleIds(requestedRuleIds);
+  const queryRuleIds = expanded.queryRuleIds;
+  if (queryRuleIds.length === 0) return [];
+
+  const bucketSec = Math.max(5, Math.min(3600, Math.floor(Number(bucketSeconds) || 10)));
+  const sinceSeconds = epochSeconds(since);
+  const q = quoteIdentifier;
+  const bucketExpr = bucketExpression("ts", "recordedAt", bucketSec);
+  const rawRows: any[] = [];
+
+  for (let offset = 0; offset < queryRuleIds.length; offset += 400) {
+    const batch = queryRuleIds.slice(offset, offset + 400);
+    const rows = await queryRaw<any>(
+      `SELECT ts.${q("ruleId")} AS ${q("ruleId")},
+              ts.${q("hostId")} AS ${q("hostId")},
+              ${bucketExpr} AS ${q("recordedAt")},
+              COALESCE(SUM(ts.${q("bytesIn")}), 0) AS ${q("bytesIn")},
+              COALESCE(SUM(ts.${q("bytesOut")}), 0) AS ${q("bytesOut")}
+         FROM ${q("traffic_stats")} ts
+        WHERE ts.${q("ruleId")} IN (${batch.map(() => "?").join(",")})
+          AND ts.${q("recordedAt")} >= ?
+        GROUP BY ts.${q("ruleId")}, ts.${q("hostId")}, ${bucketExpr}
+        ORDER BY ${q("recordedAt")} ASC, ts.${q("ruleId")} ASC, ts.${q("hostId")} ASC
+        LIMIT 60000`,
+      [...batch, sinceSeconds],
+    );
+    rawRows.push(...rows);
+  }
+
+  const merged = new Map<string, {
+    ruleId: number; hostId: number; bytesIn: number; bytesOut: number; recordedAt: number;
+  }>();
+  for (const row of rawRows) {
+    const rawRuleId = Number(row.ruleId || 0);
+    const ruleId = expanded.parentByChildRuleId.get(rawRuleId) || rawRuleId;
+    const hostId = Number(row.hostId || 0);
+    const recordedAt = Number(row.recordedAt || 0);
+    if (ruleId <= 0 || hostId <= 0 || !Number.isFinite(recordedAt)) continue;
+    const key = `${ruleId}:${hostId}:${recordedAt}`;
+    const current = merged.get(key) || { ruleId, hostId, bytesIn: 0, bytesOut: 0, recordedAt };
+    current.bytesIn += Math.max(0, Number(row.bytesIn) || 0);
+    current.bytesOut += Math.max(0, Number(row.bytesOut) || 0);
+    merged.set(key, current);
+  }
+  return Array.from(merged.values()).sort((a, b) =>
+    a.recordedAt - b.recordedAt || a.ruleId - b.ruleId || a.hostId - b.hostId
+  );
+}
+
 export async function cleanOldTrafficStats(retainHours: number = 72) {
   const db = await getDb();
   if (!db) return;
