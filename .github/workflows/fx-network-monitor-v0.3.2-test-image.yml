@@ -12,7 +12,7 @@ on:
       - "Dockerfile"
       - "package.json"
       - "pnpm-lock.yaml"
-      - ".github/workflows/fx-network-monitor-v0.3.2-test-image.yml"
+      - ".github/workflows/fx-network-monitor-v0.4.0-test-image.yml"
   workflow_dispatch:
 
 permissions:
@@ -20,12 +20,12 @@ permissions:
   packages: write
 
 concurrency:
-  group: fx-network-monitor-v0.3.2-test-image
+  group: fx-network-monitor-v0.4.0-test-image
   cancel-in-progress: false
 
 env:
   IMAGE_NAME: ghcr.io/jiaxinzi1212/forwardx
-  IMAGE_TAG: fx-network-monitor-v0.3.2-test
+  IMAGE_TAG: fx-network-monitor-v0.4.0-test
 
 jobs:
   build-amd64:
@@ -64,7 +64,7 @@ jobs:
             org.opencontainers.image.description=Isolated test image for FX Network Monitor v0.3.2
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
-            org.forwardx.network-monitor.version=0.3.2
+            org.forwardx.network-monitor.version=0.4.0
           build-args: |
             FORWARDX_VERSION=${{ steps.version.outputs.version }}
           cache-from: type=gha,scope=fx-network-monitor-v0.3.2-amd64
