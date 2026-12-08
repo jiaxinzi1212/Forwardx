@@ -32,6 +32,7 @@ import { billingExportRouter } from "./billingExportRoutes";
 import { createBoundedBodyParser } from "./requestBodyParser";
 import { createThemeUploadBodyParser } from "./themeUpload";
 import { observeHostMetricsHttp } from "./hostMetricsDiagnostics";
+import { registerFxTopoCompatibilityRoutes } from "./fxTopoCompatibilityRoutes";
 
 installPanelLogger();
 
@@ -154,6 +155,8 @@ async function startServer() {
   app.use(cookieParser());
   // Theme archives use an authenticated, bounded upload budget; other APIs keep 10MB JSON.
   app.use(createThemeUploadBodyParser(createBoundedBodyParser()));
+  // Original Netdata Topo Ping frontend compatibility, backed only by ForwardX data.
+  registerFxTopoCompatibilityRoutes(app);
   app.use(billingExportRouter);
   registerGoogleAuthRoutes(app);
   app.use(authCapRouter);
