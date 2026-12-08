@@ -1473,23 +1473,35 @@ function githubTreeApiUrl(repository: string, branch: string) {
   return `https://api.github.com/repos/${owner}/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
 }
 
-async function fetchText(url: string, maxBytes = MAX_PLUGIN_ASSET_BYTES) {
-  await assertSafePluginHttpUrl(url);
-  const response = await fetch(url, {
-    headers: {
-      "User-Agent": "ForwardX-Plugin-Installer",
-      Accept: "application/json,text/plain,*/*",
-    },
-  });
-  if (!response.ok) {
-    throw new Error(`请求失败 ${response.status}`);
+async function fetchText(url: string, maxBytes = MAX_PLUGIN_ASSET_BYTES, timeoutMs = 15_000) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    await assertSafePluginHttpUrl(url);
+    const response = await fetch(url, {
+      headers: {
+        "User-Agent": "ForwardX-Plugin-Installer",
+        Accept: "application/json,text/plain,*/*",
+      },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`请求失败 ${response.status}`);
+    }
+    if (response.url) await assertSafePluginHttpUrl(response.url);
+    const length = Number(response.headers.get("content-length") || 0);
+    if (length > maxBytes) throw new Error(`响应内容不能超过 ${Math.floor(maxBytes / 1024)}KB`);
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`响应内容不能超过 ${Math.floor(maxBytes / 1024)}KB`);
+    return text;
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error(`外部资源请求超时（${timeoutMs}ms）`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
   }
-  if (response.url) await assertSafePluginHttpUrl(response.url);
-  const length = Number(response.headers.get("content-length") || 0);
-  if (length > maxBytes) throw new Error(`响应内容不能超过 ${Math.floor(maxBytes / 1024)}KB`);
-  const text = await response.text();
-  if (Buffer.byteLength(text, "utf8") > maxBytes) throw new Error(`响应内容不能超过 ${Math.floor(maxBytes / 1024)}KB`);
-  return text;
 }
 
 async function fetchBuffer(url: string) {
@@ -1816,7 +1828,7 @@ async function fetchOfficialStoreItems(force = false): Promise<PluginStoreItem[]
   if (officialStoreFetchInFlight) return officialStoreFetchInFlight;
   officialStoreFetchInFlight = (async () => {
   try {
-    const text = await fetchText(githubRawUrl(FORWARDX_REPO_URL, "main", OFFICIAL_STORE_PATH));
+    const text = await fetchText(githubRawUrl(FORWARDX_REPO_URL, "main", OFFICIAL_STORE_PATH), MAX_PLUGIN_ASSET_BYTES, 8_000);
     const parsed = JSON.parse(text);
     const items = Array.isArray(parsed?.items) ? parsed.items : [];
     const normalized = items.flatMap((item: any) => {
