@@ -1,9 +1,9 @@
-name: FX Network Monitor v0.3.2 Test Image
+name: FX Network Monitor v0.4.0 Original Frontend Image
 
 on:
   push:
     branches:
-      - feat/fx-network-monitor-v0.3.2-flow-alias
+      - feat/fx-network-monitor-original-frontend
     paths:
       - "client/**"
       - "server/**"
@@ -60,15 +60,15 @@ jobs:
           push: true
           tags: ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
           labels: |
-            org.opencontainers.image.title=ForwardX FX Network Monitor v0.3.2 Test
-            org.opencontainers.image.description=Isolated test image for FX Network Monitor v0.3.2
+            org.opencontainers.image.title=ForwardX FX Network Monitor v0.4.0
+            org.opencontainers.image.description=Isolated test image for FX Network Monitor v0.4.0
             org.opencontainers.image.version=${{ steps.version.outputs.version }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.forwardx.network-monitor.version=0.4.0
           build-args: |
             FORWARDX_VERSION=${{ steps.version.outputs.version }}
-          cache-from: type=gha,scope=fx-network-monitor-v0.3.2-amd64
-          cache-to: type=gha,mode=max,scope=fx-network-monitor-v0.3.2-amd64
+          cache-from: type=gha,scope=fx-network-monitor-v0.4.0-amd64
+          cache-to: type=gha,mode=max,scope=fx-network-monitor-v0.4.0-amd64
 
       - name: Verify published image
         shell: bash
