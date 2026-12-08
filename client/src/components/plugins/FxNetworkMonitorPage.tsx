@@ -11,16 +11,22 @@ import FxZstaticNodeCatalog from "./FxZstaticNodeCatalog";
 import FxGuangdongProbeCard from "./FxGuangdongProbeCard";
 import { buildGuangdongProbeTopology } from "./fxGuangdongTopologyModel";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { autoLayout, buildTopology, directionSummaryLabel, directionTone, formatDate, formatMetric, groupEdges, hostOnline, number, parseNodeAliases, representativeProbe, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
+import { autoLayout, buildTopology, buildTrafficRateMap, directionSummaryLabel, directionTone, formatDate, formatMetric, formatTrafficRate, groupEdges, hostOnline, mergeNodeAliases, number, parseNodeAliases, representativeProbe, summarizeBundleTraffic, toneColor, trafficFlowSpec, trafficFlowTier, WIDTH, NODE_WIDTH, NODE_HEIGHT, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
 
 const ALIAS_KEY = "fx-network-monitor.aliases.v1";
 const POSITION_KEY = "fx-network-monitor.positions.v1";
+const DEFAULT_NODE_ALIASES: NodeAlias[] = [
+  { name: "新加坡 Data", hostName: "新加坡-data", addresses: ["sg.2635144.xyz", "82.109.96.25"] },
+  { name: "美国·凤凰城", hostName: "美国-凤凰城", addresses: ["fhc.2635144.xyz"] },
+];
+const DEFAULT_ALIAS_TEXT = DEFAULT_NODE_ALIASES.map(item => [item.name, ...item.addresses].join(" | ")).join("\n");
 type Positions = Record<string, { x: number; y: number }>;
 function storedText(key: string) {
   try { return window.localStorage.getItem(key) || ""; } catch { return ""; }
 }
 function storedAliases() {
-  try { return parseNodeAliases(storedText(ALIAS_KEY)); } catch { return []; }
+  try { return mergeNodeAliases(DEFAULT_NODE_ALIASES, parseNodeAliases(storedText(ALIAS_KEY))); }
+  catch { return DEFAULT_NODE_ALIASES; }
 }
 function storedPositions(): Positions {
   try {
@@ -40,7 +46,7 @@ export default function FxNetworkMonitorPage() {
   const [selectedNodeId, setSelectedNodeId] = useState("");
   const [manualPositions, setManualPositions] = useState<Positions>(storedPositions);
   const [aliases, setAliases] = useState<NodeAlias[]>(storedAliases);
-  const [aliasDraft, setAliasDraft] = useState(() => storedText(ALIAS_KEY));
+  const [aliasDraft, setAliasDraft] = useState(() => storedText(ALIAS_KEY) || DEFAULT_ALIAS_TEXT);
   const [aliasMessage, setAliasMessage] = useState("");
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -51,7 +57,7 @@ export default function FxNetworkMonitorPage() {
   const saveAliases = () => {
     try {
       const parsed = parseNodeAliases(aliasDraft);
-      setAliases(parsed);
+      setAliases(mergeNodeAliases(DEFAULT_NODE_ALIASES, parsed));
       setSelectedBundleId("");
       setSelectedNodeId("");
       setManualPositions({});
@@ -67,6 +73,13 @@ export default function FxNetworkMonitorPage() {
 
   const hostsQuery = trpc.hosts.options.useQuery(undefined, { staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: false });
   const rulesQuery = trpc.rules.list.useQuery({ scope: "all" }, { staleTime: 10_000, refetchInterval: 30_000, refetchOnWindowFocus: false });
+  const trafficRuleIds = useMemo(() => Array.from(new Set(((rulesQuery.data || []) as any[])
+    .map(rule => number(rule.forwardGroupRuleId) > 0 ? number(rule.forwardGroupRuleId) : number(rule.id))
+    .filter(id => id > 0))), [rulesQuery.data]);
+  const trafficQuery = trpc.fxNetworkMonitor.trafficSamples.useQuery(
+    { ruleIds: trafficRuleIds, limit: 2 },
+    { enabled: trafficRuleIds.length > 0, staleTime: 5_000, refetchInterval: 10_000, refetchOnWindowFocus: false },
+  );
   const groupsQuery = trpc.forwardGroups.options.useQuery(undefined, { staleTime: 15_000, refetchInterval: 30_000, refetchOnWindowFocus: false });
   const servicesQuery = trpc.hosts.probeServices.useQuery(undefined, { staleTime: 5_000, refetchInterval: 10_000, refetchOnWindowFocus: false });
   const services = (servicesQuery.data || []) as any[];
@@ -84,6 +97,10 @@ export default function FxNetworkMonitorPage() {
   const rules = (rulesQuery.data || []) as any[];
   const groups = (groupsQuery.data || []) as any[];
   const series = (seriesQuery.data || []) as any[];
+  const trafficRates = useMemo(
+    () => buildTrafficRateMap((trafficQuery.data || []) as any[], now),
+    [trafficQuery.data, now],
+  );
   const guangdongTopology = useMemo(
     () => buildGuangdongProbeTopology(guangdongQuery.data, now),
     [guangdongQuery.data, now],
@@ -117,12 +134,12 @@ export default function FxNetworkMonitorPage() {
   const probedEdges = bundles.filter(bundle => bundle.probes.some(probe => (probe.metric?.probeCount ?? 0) > 0)).length;
   const unknownEdges = bundles.filter(bundle => directionTone(bundle) === "unknown").length;
   const guangdongSuccessEdges = guangdongTopology.edges.filter(edge => edge.status === "success").length;
-  const hasProbeError = servicesQuery.isError || seriesQuery.isError || guangdongQuery.isError;
+  const hasProbeError = servicesQuery.isError || seriesQuery.isError || guangdongQuery.isError || trafficQuery.isError;
   const isLoading = hostsQuery.isLoading || rulesQuery.isLoading || groupsQuery.isLoading;
   const hasError = hostsQuery.isError || rulesQuery.isError || groupsQuery.isError;
 
   const refreshAll = async () => {
-    await Promise.all([hostsQuery.refetch(), rulesQuery.refetch(), groupsQuery.refetch(), servicesQuery.refetch(), seriesQuery.refetch(), guangdongQuery.refetch()]);
+    await Promise.all([hostsQuery.refetch(), rulesQuery.refetch(), groupsQuery.refetch(), servicesQuery.refetch(), seriesQuery.refetch(), trafficQuery.refetch(), guangdongQuery.refetch()]);
   };
 
   const probeBandTop = layout.height + 24;
@@ -167,9 +184,9 @@ export default function FxNetworkMonitorPage() {
           <div className="flex items-center gap-2">
             <Network className="h-5 w-5 text-primary" />
             <h2 className="text-xl font-semibold tracking-tight">FX Network Monitor</h2>
-            <Badge variant="outline">v0.3.1 · 三网拓扑融合</Badge>
+            <Badge variant="outline">v0.3.2 · 流量动效与节点别名</Badge>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">ForwardX VPS 转发拓扑 + MY-NAS 广东三网参考探测 · 探测方向独立标注。</p>
+          <p className="mt-1 text-sm text-muted-foreground">ForwardX VPS 原生规则流量驱动双向链路动画 · MY-NAS 广东三网参考探测独立标注。</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="outline" size="sm" onClick={() => setManualPositions({})}><Maximize2 className="mr-1.5 h-4 w-4" />自动布局</Button>
@@ -185,7 +202,7 @@ export default function FxNetworkMonitorPage() {
       {hasProbeError && <p className="rounded border border-amber-500/50 p-2 text-sm">探测 API 请求失败，当前探测状态不能作为实时结果。</p>}
       <details className="rounded-lg border border-border bg-card/60 px-4 py-2 text-sm">
         <summary className="cursor-pointer font-medium">节点别名映射（{aliases.length} 组）</summary>
-        <p className="mt-2 text-xs text-muted-foreground">将同一 VPS 的域名和 IP 合并为一个节点。每行：显示名称 | 地址1 | 地址2。仅保存在当前浏览器，不写入 ForwardX 或 VPS。</p>
+        <p className="mt-2 text-xs text-muted-foreground">将同一 VPS 的域名和 IP 合并为一个节点。每行：显示名称 | 地址1 | 地址2。默认映射：新加坡 Data、美国·凤凰城；自定义映射会覆盖相同地址。仅保存在当前浏览器，不写入 ForwardX 或 VPS。</p>
         <textarea className="mt-2 w-full rounded-md border border-border bg-background p-2 font-mono text-sm" rows={3} value={aliasDraft} onChange={event => setAliasDraft(event.target.value)} placeholder="落地A | a.example.test | 192.0.2.10"/>
         <div className="mt-2 flex items-center gap-3"><Button variant="outline" size="sm" onClick={saveAliases}>应用并保存</Button><span className="text-xs text-muted-foreground">{aliasMessage}</span></div>
       </details>
@@ -245,6 +262,14 @@ export default function FxNetworkMonitorPage() {
                   const path = "M " + x1 + " " + y1 + " C " + (x1 + direction * bend) + " " + y1 + ", " + (x2 - direction * bend) + " " + y2 + ", " + x2 + " " + y2;
                   const color = toneColor(directionTone(bundle));
                   const active = bundle.id === selectedBundleId;
+                  const sourceHostId = topology.nodes.find(node => node.id === bundle.sourceId)?.hostId || 0;
+                  const flow = summarizeBundleTraffic(bundle, sourceHostId, trafficRates);
+                  const inSpec = trafficFlowSpec(flow.inKbps);
+                  const outSpec = trafficFlowSpec(flow.outKbps);
+                  const flowActive = bundle.rules.some(rule => rule.enabled) && flow.recordedAt > 0 && (inSpec !== null || outSpec !== null);
+                  const flowColor = directionTone(bundle) === "critical" ? "#ef4444" : directionTone(bundle) === "warning" ? "#f59e0b" : "#10b981";
+                  const trafficLabel = flowActive ? " · ⇄ " + formatTrafficRate(flow.totalKbps) : "";
+                  const flowTier = trafficFlowTier(flow.totalKbps);
                   const t = Math.min(0.45, Math.max(0.18, 145 / Math.max(1, Math.abs(x2 - x1))));
                   const midX = (1-t)**3*x1 + 3*(1-t)**2*t*(x1+direction*bend) + 3*(1-t)*t*t*(x2-direction*bend) + t**3*x2;
                   const midY = y1 + (y2-y1)*(3*t*t-2*t*t*t) + (i-(sameSource.length-1)/2)*18;
@@ -253,10 +278,18 @@ export default function FxNetworkMonitorPage() {
                   return <g key={bundle.id} role="button" tabIndex={0} aria-label={label} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") {event.preventDefault(); select();} }}>
                     <title>{label + "\n" + bundle.rules.map(item => item.name).join("\n")}</title>
                     <path d={path} fill="none" stroke="transparent" strokeWidth="18" className="cursor-pointer" onClick={select}/>
-                    <path d={path} fill="none" stroke={color} strokeWidth={active ? 4 : 2.3} strokeDasharray={directionTone(bundle) === "unknown" || directionTone(bundle) === "disabled" ? "6 5" : undefined} markerEnd="url(#fx-topology-arrow)" pointerEvents="none"/>
+                    <path d={path} fill="none" stroke={color} strokeWidth={flowTier === "heavy" ? 4 : flowTier === "med" ? 3.2 : active ? 3.4 : 2.3} strokeDasharray={directionTone(bundle) === "unknown" || directionTone(bundle) === "disabled" ? "6 5" : undefined} markerEnd="url(#fx-topology-arrow)" pointerEvents="none"/>
+                    {flowActive && <g pointerEvents="none">
+                      {inSpec && <circle r={inSpec.r} fill={flowColor} opacity={inSpec.op} style={{ filter: "drop-shadow(0 0 4px " + flowColor + ")" }}>
+                        <animateMotion path={path} dur={inSpec.dur} keyPoints="0;1" keyTimes="0;1" calcMode="linear" repeatCount="indefinite"/>
+                      </circle>}
+                      {outSpec && <circle r={outSpec.r} fill="#38bdf8" opacity={outSpec.op} style={{ filter: "drop-shadow(0 0 4px #38bdf8)" }}>
+                        <animateMotion path={path} dur={outSpec.dur} keyPoints="1;0" keyTimes="0;1" calcMode="linear" repeatCount="indefinite"/>
+                      </circle>}
+                    </g>}
                     <g className="cursor-pointer" onClick={select}>
-                      <rect x={midX - 137} y={midY - 15} width="274" height="30" rx="10" fill="var(--card)" stroke={color} strokeOpacity="0.85"/>
-                      <text x={midX} y={midY + 4} textAnchor="middle" fontSize="13" fontWeight="500" fill="var(--foreground)">{label}</text>
+                      <rect x={midX - 160} y={midY - 15} width="320" height="30" rx="10" fill="var(--card)" stroke={color} strokeOpacity="0.85"/>
+                      <text x={midX} y={midY + 4} textAnchor="middle" fontSize="12" fontWeight="500" fill="var(--foreground)">{label + trafficLabel}</text>
                     </g>
                   </g>;
                 })}
