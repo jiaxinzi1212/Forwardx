@@ -39,6 +39,8 @@ type Layout = {
   minY: number;
   vertical: boolean;
   ranks: Map<string, number>;
+  unlinkedCount: number;
+  unlinkedY: number;
 };
 
 type Props = {
@@ -63,14 +65,19 @@ const PAD_X = 96;
 const PAD_Y = 64;
 
 function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], vertical: boolean): Layout {
+  const linkedIds = new Set<string>();
   const inMap = new Map(nodes.map(node => [node.id, [] as string[]]));
   const outMap = new Map(nodes.map(node => [node.id, [] as string[]]));
   for (const bundle of bundles) {
+    linkedIds.add(bundle.sourceId);
+    linkedIds.add(bundle.targetId);
     if (inMap.has(bundle.targetId) && outMap.has(bundle.sourceId)) {
       outMap.get(bundle.sourceId)!.push(bundle.targetId);
       inMap.get(bundle.targetId)!.push(bundle.sourceId);
     }
   }
+  const connectedNodes = nodes.filter(node => linkedIds.has(node.id));
+  const unlinkedNodes = nodes.filter(node => !linkedIds.has(node.id));
 
   const ranks = new Map<string, number>();
   const visiting = new Set<string>();
@@ -81,17 +88,15 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
     const parents = inMap.get(id) || [];
     let rank = 0;
     for (const parent of parents) rank = Math.max(rank, getRank(parent) + 1);
-    const node = nodes.find(item => item.id === id);
-    if (node?.role === "source" && nodes.some(item => item.role === "unlinked")) rank = Math.max(0, rank);
     visiting.delete(id);
     ranks.set(id, rank);
     return rank;
   };
 
-  nodes.forEach(node => getRank(node.id));
+  connectedNodes.forEach(node => getRank(node.id));
   const maxRank = Math.max(0, ...ranks.values());
   const layers = Array.from({ length: maxRank + 1 }, () => [] as TopologyNode[]);
-  nodes.forEach(node => layers[ranks.get(node.id) || 0].push(node));
+  connectedNodes.forEach(node => layers[ranks.get(node.id) || 0].push(node));
   layers.forEach(layer => layer.sort((a, b) =>
     (a.role === "source" ? 0 : a.role === "relay" ? 1 : a.role === "target" ? 2 : 3)
     - (b.role === "source" ? 0 : b.role === "relay" ? 1 : b.role === "target" ? 2 : 3)
@@ -100,6 +105,7 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
 
   const positions: Record<string, Point> = {};
   let minX = 0, minY = 0, maxX = 0, maxY = 0;
+  let unlinkedY = 0;
 
   if (vertical) {
     const padX = 28, padY = 44, gapX = 24, gapY = 112;
@@ -120,6 +126,14 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
         maxY = Math.max(maxY, y + NODE_H + padY);
       });
     });
+    unlinkedY = maxY + 68;
+    unlinkedNodes.forEach((node, index) => {
+      const x = padX;
+      const y = unlinkedY + index * (NODE_H + 28);
+      positions[node.id] = { x, y, col: maxRank + 1, row: index };
+      maxX = Math.max(maxX, x + NODE_W + padX);
+      maxY = Math.max(maxY, y + NODE_H + padY);
+    });
   } else {
     const maxRows = Math.max(1, ...layers.map(layer => layer.length));
     const totalH = maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP;
@@ -139,6 +153,15 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
         maxY = Math.max(maxY, y + NODE_H + PAD_Y);
       });
     });
+    unlinkedY = maxY + 72;
+    const perRow = 4;
+    unlinkedNodes.forEach((node, index) => {
+      const x = PAD_X + (index % perRow) * (NODE_W + 38);
+      const y = unlinkedY + Math.floor(index / perRow) * (NODE_H + ROW_GAP);
+      positions[node.id] = { x, y, col: maxRank + 1, row: index };
+      maxX = Math.max(maxX, x + NODE_W + PAD_X);
+      maxY = Math.max(maxY, y + NODE_H + PAD_Y);
+    });
   }
 
   return {
@@ -149,6 +172,8 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
     minY,
     vertical,
     ranks,
+    unlinkedCount: unlinkedNodes.length,
+    unlinkedY,
   };
 }
 
