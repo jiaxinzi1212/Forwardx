@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils";
 import { useEffect } from "react";
 import FxMatureTopologyCanvas from "./FxMatureTopologyCanvas";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { buildTopology, buildTrafficRateMap, directionSummaryLabel, directionTone, formatDate, formatMetric, groupEdges, hostOnline, mergeNodeAliases, number, parseNodeAliases, representativeProbe, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
+import { buildTopology, buildTrafficRateMap, directionTone, formatDate, formatMetric, groupEdges, hostOnline, mergeNodeAliases, number, parseNodeAliases, representativeProbe, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
 
 const ALIAS_KEY = "fx-network-monitor.aliases.v1";
 const POSITION_KEY = "fx-network-monitor.positions.v1";
