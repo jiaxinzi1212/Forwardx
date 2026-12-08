@@ -76,18 +76,17 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
       inMap.get(bundle.targetId)!.push(bundle.sourceId);
     }
   }
+
   const connectedNodes = nodes.filter(node => linkedIds.has(node.id));
   const unlinkedNodes = nodes.filter(node => !linkedIds.has(node.id));
-
   const ranks = new Map<string, number>();
   const visiting = new Set<string>();
   const getRank = (id: string): number => {
     if (ranks.has(id)) return ranks.get(id)!;
     if (visiting.has(id)) return 0;
     visiting.add(id);
-    const parents = inMap.get(id) || [];
     let rank = 0;
-    for (const parent of parents) rank = Math.max(rank, getRank(parent) + 1);
+    for (const parent of inMap.get(id) || []) rank = Math.max(rank, getRank(parent) + 1);
     visiting.delete(id);
     ranks.set(id, rank);
     return rank;
@@ -96,23 +95,18 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
   connectedNodes.forEach(node => getRank(node.id));
   const maxRank = Math.max(0, ...ranks.values());
   const layers = Array.from({ length: maxRank + 1 }, () => [] as TopologyNode[]);
+  // Preserve ForwardX's host/rule order, as the reference canvas does.
+  // Alphabetically re-sorting layers creates avoidable edge crossings.
   connectedNodes.forEach(node => layers[ranks.get(node.id) || 0].push(node));
-  layers.forEach(layer => layer.sort((a, b) =>
-    (a.role === "source" ? 0 : a.role === "relay" ? 1 : a.role === "target" ? 2 : 3)
-    - (b.role === "source" ? 0 : b.role === "relay" ? 1 : b.role === "target" ? 2 : 3)
-    || a.name.localeCompare(b.name, "zh-CN")
-  ));
 
   const positions: Record<string, Point> = {};
-  let minX = 0, minY = 0, maxX = 0, maxY = 0;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let unlinkedY = 0;
 
   if (vertical) {
     const padX = 28, padY = 44, gapX = 24, gapY = 112;
     const maxCols = Math.max(1, ...layers.map(layer => layer.length));
     const totalW = maxCols * NODE_W + Math.max(0, maxCols - 1) * gapX;
-    maxX = totalW + padX * 2;
-    maxY = padY * 2 + (maxRank + 1) * NODE_H + maxRank * gapY;
     layers.forEach((layer, rank) => {
       const tierW = layer.length * NODE_W + Math.max(0, layer.length - 1) * gapX;
       const startX = padX + (totalW - tierW) / 2;
@@ -126,48 +120,58 @@ function computeMatureLayout(nodes: TopologyNode[], bundles: LinkBundle[], verti
         maxY = Math.max(maxY, y + NODE_H + padY);
       });
     });
-    unlinkedY = maxY + 68;
+    if (!Number.isFinite(minX)) {
+      minX = 0; minY = 0; maxX = 320; maxY = 420;
+    }
+    unlinkedY = maxY + 28;
     unlinkedNodes.forEach((node, index) => {
       const x = padX;
-      const y = unlinkedY + index * (NODE_H + 28);
+      const y = unlinkedY + 24 + index * (NODE_H + 28);
       positions[node.id] = { x, y, col: maxRank + 1, row: index };
+      minX = Math.min(minX, x - padX);
+      minY = Math.min(minY, y - padY);
       maxX = Math.max(maxX, x + NODE_W + padX);
       maxY = Math.max(maxY, y + NODE_H + padY);
     });
   } else {
     const maxRows = Math.max(1, ...layers.map(layer => layer.length));
     const totalH = maxRows * NODE_H + Math.max(0, maxRows - 1) * ROW_GAP;
-    maxX = PAD_X * 2 + (maxRank + 1) * NODE_W + maxRank * COL_GAP;
-    maxY = Math.max(totalH + PAD_Y * 2, 340);
+    const bPadX = 24, bPadY = 20;
     layers.forEach((layer, col) => {
       const colH = layer.length * NODE_H + Math.max(0, layer.length - 1) * ROW_GAP;
       const startY = PAD_Y + (totalH - colH) / 2;
-      const autoX = PAD_X + col * (NODE_W + COL_GAP);
+      const x = PAD_X + col * (NODE_W + COL_GAP);
       layer.forEach((node, row) => {
-        const x = autoX;
         const y = startY + row * (NODE_H + ROW_GAP);
         positions[node.id] = { x, y, col, row };
-        minX = Math.min(minX, x - PAD_X);
-        minY = Math.min(minY, y - PAD_Y);
-        maxX = Math.max(maxX, x + NODE_W + PAD_X);
-        maxY = Math.max(maxY, y + NODE_H + PAD_Y);
+        minX = Math.min(minX, x - bPadX);
+        minY = Math.min(minY, y - bPadY);
+        maxX = Math.max(maxX, x + NODE_W + bPadX);
+        maxY = Math.max(maxY, y + NODE_H + bPadY);
       });
     });
-    unlinkedY = maxY + 72;
+    if (!Number.isFinite(minX)) {
+      minX = 0; minY = 0; maxX = 640; maxY = 340;
+    }
+    // Keep unlinked VPSs in a compact, separate row without forcing the
+    // connected topology to shrink because of excessive empty padding.
+    unlinkedY = maxY + 28;
     const perRow = 4;
     unlinkedNodes.forEach((node, index) => {
       const x = PAD_X + (index % perRow) * (NODE_W + 38);
-      const y = unlinkedY + Math.floor(index / perRow) * (NODE_H + ROW_GAP);
+      const y = unlinkedY + 24 + Math.floor(index / perRow) * (NODE_H + ROW_GAP);
       positions[node.id] = { x, y, col: maxRank + 1, row: index };
-      maxX = Math.max(maxX, x + NODE_W + PAD_X);
-      maxY = Math.max(maxY, y + NODE_H + PAD_Y);
+      minX = Math.min(minX, x - bPadX);
+      minY = Math.min(minY, y - bPadY);
+      maxX = Math.max(maxX, x + NODE_W + bPadX);
+      maxY = Math.max(maxY, y + NODE_H + bPadY);
     });
   }
 
   return {
     positions,
-    width: Math.max(maxX - minX, vertical ? 320 : 640),
-    height: Math.max(maxY - minY, vertical ? 420 : 340),
+    width: Math.max(maxX - minX, vertical ? 320 : 360),
+    height: Math.max(maxY - minY, vertical ? 420 : 220),
     minX,
     minY,
     vertical,
