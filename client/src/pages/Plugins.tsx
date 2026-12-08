@@ -1920,6 +1920,19 @@ export default function Plugins({ sidebarPluginId }: { sidebarPluginId?: string 
   return (
     <DashboardLayout>
       {sidebarPluginId ? (
+        selectedPlugin?.pluginId === "fx-network-monitor" && sidebarTarget === "page" ? (
+          pluginListLoading ? (
+            <DataSectionLoading label={translateText("正在加载插件页面")} minHeight="min-h-[680px]" />
+          ) : !sidebarEntryAllowed ? (
+            <div className="grid min-h-[680px] place-items-center text-center text-sm text-muted-foreground">
+              {translateText("插件入口不存在或尚未启用")}
+            </div>
+          ) : (
+            <div className="-mx-4 -my-4 min-h-[calc(100dvh-64px)]">
+              <FxNetworkMonitorPage />
+            </div>
+          )
+        ) : (
         <div className="space-y-4">
           <div className="flex min-w-0 items-center gap-3">
             {selectedPlugin && <PluginLogo logo={selectedManifest.sidebar?.icon || selectedManifest.logo} name={selectedPlugin.name} />}
@@ -1961,8 +1974,6 @@ export default function Plugins({ sidebarPluginId }: { sidebarPluginId?: string 
                       {saveSettingMutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Settings2 className="h-4 w-4" />}{translateText("保存设置")}</Button>
                   </div>
                 </div>
-              ) : sidebarTarget === "page" && selectedPlugin?.pluginId === "fx-network-monitor" ? (
-                <FxNetworkMonitorPage />
               ) : assetsLoading ? (
                 <DataSectionLoading label={translateText("正在加载插件页面")} minHeight="min-h-[260px]" />
               ) : (
@@ -1980,6 +1991,7 @@ export default function Plugins({ sidebarPluginId }: { sidebarPluginId?: string 
             </CardContent>
           </Card>
         </div>
+        )
       ) : (
       <div className="space-y-6">
         <div className="pearl-page-header flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
