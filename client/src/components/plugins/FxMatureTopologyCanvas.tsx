@@ -322,7 +322,15 @@ export default function FxMatureTopologyCanvas(props: Props) {
   const vertical = stageWidth < 680;
   const nodeLayoutKey = useMemo(() => nodes.map(node => `${node.id}:${node.name}:${node.role}`).join("|"), [nodes]);
   const edgeLayoutKey = useMemo(() => bundles.map(bundle => `${bundle.sourceId}>${bundle.targetId}`).join("|"), [bundles]);
-  const layout = useMemo(() => computeMatureLayout(nodes, bundles, vertical), [nodeLayoutKey, edgeLayoutKey, vertical]);
+  const layoutNodes = useMemo(
+    () => nodes.map(node => ({ id: node.id, name: node.name, role: node.role } as TopologyNode)),
+    [nodeLayoutKey],
+  );
+  const layoutBundles = useMemo(
+    () => bundles.map(bundle => ({ id: bundle.id, sourceId: bundle.sourceId, targetId: bundle.targetId } as LinkBundle)),
+    [edgeLayoutKey],
+  );
+  const layout = useMemo(() => computeMatureLayout(layoutNodes, layoutBundles, vertical), [layoutNodes, layoutBundles, vertical]);
   const positions = useMemo(() => {
     const result: Record<string, Point> = { ...layout.positions };
     if (!vertical) {
@@ -619,6 +627,10 @@ export default function FxMatureTopologyCanvas(props: Props) {
               <text x={layout.minX + 12} y={layout.minY + 24} fontSize="14" fontWeight="650" fill="var(--muted-foreground)">{vertical ? "入口 / 中转 / 落地" : "入口 / 探测源"}</text>
               {!vertical && nodes.some(node => node.role === "relay") && <text x={layout.minX + NODE_W + COL_GAP - 10} y={layout.minY + 24} fontSize="14" fontWeight="650" fill="var(--muted-foreground)">中转</text>}
               {!vertical && <text x={layout.width - NODE_W - 28} y={layout.minY + 24} fontSize="14" fontWeight="650" fill="var(--muted-foreground)">落地 / 目标</text>}
+              {layout.unlinkedCount > 0 && <g>
+                <line x1={layout.minX + 12} x2={layout.width - 12} y1={layout.unlinkedY - 18} y2={layout.unlinkedY - 18} stroke="var(--border)" strokeDasharray="6 5" />
+                <text x={layout.minX + 18} y={layout.unlinkedY + 4} fontSize="13" fontWeight="600" fill="var(--muted-foreground)">未关联转发规则的主机（{layout.unlinkedCount}）</text>
+              </g>}
             </g>
 
             {edgeModels.map(model => {
