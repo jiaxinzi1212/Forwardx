@@ -100,6 +100,10 @@ function roleFromModel(role: unknown) {
 
 function unixSeconds(value: unknown) {
   if (value instanceof Date) return Math.floor(value.getTime() / 1000);
+  if (typeof value === "string" && value.trim() && !Number.isFinite(Number(value))) {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : 0;
+  }
   const n = Number(value || 0);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return n > 10_000_000_000 ? Math.floor(n / 1000) : Math.floor(n);
@@ -411,7 +415,7 @@ function buildProbeJson2(snapshot: ProbeSnapshot, series: any[], contexts: strin
       const port = Math.max(1, number(service.targetPort, 1));
       const target = `t${number(service.id)}`;
       if (service.method === "tcping" && wantTcp) {
-        const suffix = `@ ${hostId}`.replace("@ ", "@");
+        const suffix = `@${hostId}`;
         const base = `portcheck_${key}.port_${port}_status${suffix}`;
         labels.push(`success,${base}`);
         columns.push({ label: labels[labels.length - 1], serviceId: number(service.id), hostId, kind: "success" });
@@ -689,7 +693,8 @@ export function registerFxTopoCompatibilityRoutes(app: Express) {
     let serviceId: number;
     if (existing && Number(existing[2]) === hostId) {
       serviceId = Number(existing[1]);
-      await db.updateHostProbeService(serviceId, input);
+      const { userId: _userId, ...updateInput } = input;
+      await db.updateHostProbeService(serviceId, updateInput);
     } else {
       serviceId = number(await db.createHostProbeService(input));
     }
