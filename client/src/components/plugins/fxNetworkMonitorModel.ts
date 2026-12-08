@@ -68,7 +68,15 @@ function hostAddresses(host: any): string[] {
   return Array.from(new Set(values.map(normalizeAddress).filter(Boolean)));
 }
 
-export type NodeAlias = { name: string; addresses: string[] };
+export type NodeAlias = { name: string; addresses: string[]; hostName?: string };
+
+export function mergeNodeAliases(defaults: NodeAlias[], custom: NodeAlias[]): NodeAlias[] {
+  const customAddresses = new Set(custom.flatMap(item => item.addresses));
+  return [
+    ...defaults.filter(item => !item.addresses.some(address => customAddresses.has(address))),
+    ...custom,
+  ];
+}
 
 // Each line describes an explicit user-supplied identity. Never infer identity
 // merely from a matching name or latency, and never hard-code installation IPs.
@@ -163,18 +171,37 @@ export function buildTopology(hosts: any[], rules: any[], groups: any[], service
     const alias = aliases.find(item => item.addresses.includes(target));
     const addresses = alias?.addresses || [target];
     const matches = hosts.filter(host => hostAddresses(host).some(address => addresses.includes(address)));
+    // A built-in hostName mapping is an explicit identity declaration. Prefer
+    // its unique exact host-name match; otherwise fall back to address matching.
+    const namedMatches = alias?.hostName
+      ? hosts.filter(host => text(host?.name).toLowerCase() === text(alias.hostName).toLowerCase())
+      : [];
     // Do not collapse ambiguous aliases across distinct managed hosts.
     const exact = hosts.filter(host => hostAddresses(host).includes(target));
-    const match = matches.length === 1 ? matches[0] : exact.length === 1 ? exact[0] : undefined;
-    if (match) return { id: "host:" + number(match.id), hostId: number(match.id), name: text(match.name), address: target };
-    const useAlias = alias && matches.length === 0;
+    const match = namedMatches.length === 1
+      ? namedMatches[0]
+      : namedMatches.length > 1
+        ? undefined
+        : matches.length === 1 ? matches[0] : exact.length === 1 ? exact[0] : undefined;
+    if (match) return {
+      id: "host:" + number(match.id),
+      hostId: number(match.id),
+      name: alias?.name || text(match.name),
+      address: target,
+    };
+    const useAlias = alias && matches.length === 0 && namedMatches.length === 0;
     const address = useAlias ? alias.addresses[0] : target;
     return { id: "external:" + (address || "unknown"), hostId: null, name: useAlias ? alias.name : target || "未知目标", address };
   };
 
   const ensureTarget = (rawTarget: unknown): string => {
     const resolved = resolveTarget(rawTarget);
-    if (resolved.hostId !== null) return ensureHost(resolved.hostId);
+    if (resolved.hostId !== null) {
+      const id = ensureHost(resolved.hostId);
+      const node = nodes.get(id);
+      if (node && resolved.name) node.name = resolved.name;
+      return id;
+    }
     if (!nodes.has(resolved.id)) nodes.set(resolved.id, {
       id: resolved.id, name: resolved.name, address: resolved.address || "目标地址未配置",
       kind: "external", online: null, role: "target",
@@ -437,5 +464,114 @@ export function formatDate(value?: number | null) {
   if (!value) return "暂无";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? "暂无" : date.toLocaleString();
+}
+
+export type RuleTrafficSample = {
+  ruleId: number;
+  hostId: number;
+  bytesIn: number;
+  bytesOut: number;
+  recordedAt: Date | string | number;
+};
+
+export type TrafficRate = {
+  inKbps: number;
+  outKbps: number;
+  totalKbps: number;
+  recordedAt: number;
+};
+
+function trafficTimestamp(value: RuleTrafficSample["recordedAt"]) {
+  if (value instanceof Date) return value.getTime();
+  if (typeof value === "number") return value < 1_000_000_000_000 ? value * 1000 : value;
+  return new Date(value).getTime();
+}
+
+// ForwardX Agent reports per-rule byte deltas about every 10 seconds.
+// Convert the newest delta to a real rate using the spacing between reports;
+// never animate from cumulative counters or fabricate a rate when samples stale.
+export function buildTrafficRateMap(rows: RuleTrafficSample[], now = Date.now()): Map<string, TrafficRate> {
+  const grouped = new Map<string, Array<{ at: number; bytesIn: number; bytesOut: number }>>();
+  for (const row of rows) {
+    const ruleId = number(row.ruleId);
+    const hostId = number(row.hostId);
+    const at = trafficTimestamp(row.recordedAt);
+    if (ruleId <= 0 || hostId <= 0 || !Number.isFinite(at)) continue;
+    const key = ruleId + ":" + hostId;
+    const bucket = grouped.get(key) || [];
+    bucket.push({
+      at,
+      bytesIn: Math.max(0, number(row.bytesIn)),
+      bytesOut: Math.max(0, number(row.bytesOut)),
+    });
+    grouped.set(key, bucket);
+  }
+
+  const result = new Map<string, TrafficRate>();
+  for (const [key, samples] of grouped) {
+    const ordered = samples.sort((a, b) => a.at - b.at);
+    if (ordered.length < 2) continue;
+    const latest = ordered[ordered.length - 1];
+    const previous = ordered[ordered.length - 2];
+    const intervalSeconds = (latest.at - previous.at) / 1000;
+    const ageMs = now - latest.at;
+    if (intervalSeconds < 1 || intervalSeconds > 45 || ageMs < -30_000 || ageMs > 45_000) continue;
+    const inKbps = latest.bytesIn * 8 / intervalSeconds / 1000;
+    const outKbps = latest.bytesOut * 8 / intervalSeconds / 1000;
+    result.set(key, {
+      inKbps,
+      outKbps,
+      totalKbps: inKbps + outKbps,
+      recordedAt: latest.at,
+    });
+  }
+  return result;
+}
+
+export function summarizeBundleTraffic(
+  bundle: LinkBundle,
+  sourceHostId: number,
+  rates: Map<string, TrafficRate>,
+): TrafficRate {
+  let inKbps = 0;
+  let outKbps = 0;
+  const seen = new Set<string>();
+  for (const rule of bundle.rules) {
+    const key = number(rule.ruleId) + ":" + number(sourceHostId);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const rate = rates.get(key);
+    if (!rate) continue;
+    inKbps += rate.inKbps;
+    outKbps += rate.outKbps;
+  }
+  const recordedAt = Math.max(0, ...bundle.rules.map(rule =>
+    rates.get(number(rule.ruleId) + ":" + number(sourceHostId))?.recordedAt || 0
+  ));
+  return { inKbps, outKbps, totalKbps: inKbps + outKbps, recordedAt: recordedAt || 0 };
+}
+
+export function formatTrafficRate(kbps: number) {
+  if (!Number.isFinite(kbps) || kbps < 0) return "—";
+  if (kbps < 1) return kbps < 0.05 ? "0 Kbps" : kbps.toFixed(1) + " Kbps";
+  if (kbps < 1000) return Math.round(kbps) + " Kbps";
+  if (kbps < 1_000_000) return (kbps / 1000).toFixed(kbps >= 100_000 ? 0 : kbps >= 10_000 ? 1 : 2) + " Mbps";
+  return (kbps / 1_000_000).toFixed(2) + " Gbps";
+}
+
+// Flow-particle thresholds and speed tiers are adapted from the MIT-licensed
+// Netdata Topo Ping project; the surrounding data model remains ForwardX-native.
+export function trafficFlowSpec(kbps: number): { dur: string; r: string; op: string } | null {
+  if (!Number.isFinite(kbps) || kbps < 1) return null;
+  if (kbps >= 50_000) return { dur: "0.8s", r: "3.9", op: "1" };
+  if (kbps >= 10_000) return { dur: "1.2s", r: "3.5", op: "0.98" };
+  if (kbps >= 2_000) return { dur: "1.8s", r: "3.1", op: "0.94" };
+  if (kbps >= 300) return { dur: "2.5s", r: "2.7", op: "0.88" };
+  if (kbps >= 20) return { dur: "3.4s", r: "2.3", op: "0.78" };
+  return { dur: "4.5s", r: "2.0", op: "0.65" };
+}
+
+export function trafficFlowTier(kbps: number): "idle" | "light" | "med" | "heavy" {
+  return kbps >= 5_000 ? "heavy" : kbps >= 300 ? "med" : kbps >= 1 ? "light" : "idle";
 }
 
