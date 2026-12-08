@@ -3,7 +3,7 @@ name: FX Network Monitor v0.3.2 Test Image
 on:
   push:
     branches:
-      - feat/fx-network-monitor-v0.3.2
+      - feat/fx-network-monitor-v0.3.2-flow-alias
     paths:
       - "client/**"
       - "server/**"
