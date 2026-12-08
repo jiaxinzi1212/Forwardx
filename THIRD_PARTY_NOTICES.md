@@ -116,3 +116,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+## Netdata Topo Ping
+
+- Project: https://github.com/KJ20051223/netdata-topo-ping
+- Source file adapted: `frontend/index.html`
+- Copyright: Copyright (c) 2026 netdata-topo-ping contributors
+- License: MIT (full text in `licenses/Netdata-Topo-Ping-MIT.txt`)
+
+The ForwardX FX Network Monitor canvas adapts the project's mature topology techniques, including layered DAG layout, curve and bypass routing, collision-aware edge-label placement, SVG `animateMotion` flow particles, speed tiers, pan/zoom, pointer-based node dragging, and hover focus. The ForwardX data model, ForwardX database access, node/rule mapping, probe health, and UI integration are ForwardX-native.
+
+The original MIT copyright and license notice is retained here and alongside the adapted canvas source. No Netdata server, Netdata agent, or Netdata database is included or required by this integration.
+
