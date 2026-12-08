@@ -6,7 +6,7 @@
   "description": "ForwardX VPS 转发拓扑与 MY-NAS 广东三网参考探测融合展示。",
   "detailsMarkdown": "**FX Network Monitor v0.3.1 开发预览。**\n\n在 ForwardX VPS 入口 / 中转 / 落地拓扑中增加 MY-NAS 出站到广东电信、联通、移动 Zstatic 参考目标的三条独立 TCP 探测方向。拓扑与详情曲线共用只读探测数据接口。\n\n广东电信、联通、移动仅表示参考目标标签，不代表这些运营商是探测来源。MY-NAS 出站网络归属仍未核验；该数据不代表广东运营商到海外 VPS 的链路质量。",
   "author": "jiaxinzi1212",
-  "releaseDate": "2026-12-07",
+  "releaseDate": "2026-12-08",
   "updatedAt": "2026-12-08",
   "changelog": "v0.3.1：将 MY-NAS 广东三网参考探测源与三个参考目标正式绘制进首页网络拓扑；实时显示 TCP / DNS 耗时与新鲜度；详情区与拓扑共用一个查询；新增拓扑方向和状态单元测试。",
   "tags": [

@@ -3,6 +3,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import type { GuangdongProbeViewData } from "./fxGuangdongTopologyModel";
 
 function ms(value: number | null | undefined) {
   return value === null || value === undefined ? "—" : value.toFixed(2) + " ms";
@@ -12,8 +13,6 @@ function clock(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 }
-
-import type { GuangdongProbeViewData } from "./fxGuangdongTopologyModel";
 
 type Props = {
   view: GuangdongProbeViewData | undefined;

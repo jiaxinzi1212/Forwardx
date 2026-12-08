@@ -370,7 +370,9 @@ export default function FxNetworkMonitorPage() {
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />TCP 失败或 ICMP 丢包 ≥1%</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-500" />TCP 失败率 ≥10%</span>
             <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-slate-400" />未探测 / 已过期 / 已停用</span>
-            <span className="ml-auto">延迟仅展示 · 不以统一延迟阈值判故障</span>
+            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />广东参考 TCP 成功</span>
+            <span className="flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500" />广东数据过期</span>
+            <span className="ml-auto">两类探测方向独立统计 · 不混算延迟</span>
           </div>
         </CardContent>
       </Card>
@@ -423,8 +425,8 @@ export default function FxNetworkMonitorPage() {
       <FxZstaticNodeCatalog />
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span>数据来源：ForwardX 主机、转发规则、转发组、主机探测服务。</span>
-        <span>主机离线不等于转发故障；TCP 端口探测不证明 UDP 或业务协议可用。</span>
+        <span>数据来源：ForwardX 主机 / 规则 / 探测服务，以及 MY-NAS 独立出站 Worker。</span>
+        <span>广东三网是参考目标；不代表电信 / 移动到海外 VPS 的链路质量。</span>
       </div>
     </div>
   );
