@@ -109,7 +109,7 @@ test("alias configuration rejects ambiguous duplicate addresses",()=>{
 test("built-in Singapore and Phoenix aliases merge domains and IPs into named managed hosts", () => {
   const defaults = [
     { name: "新加坡 Data", hostName: "新加坡-data", addresses: ["sg.2635144.xyz", "82.109.96.25"] },
-    { name: "美国·凤凰城", hostName: "美国-凤凰城", addresses: ["fhc.2635144.xyz"] },
+    { name: "美国·凤凰城", hostName: "美国-凤凰城", addresses: ["fhc.2635144.xyz", "198.134.25.8"] },
   ];
   const custom = parseNodeAliases("新加坡 Data | sg.2635144.xyz | 82.109.96.25\n美国·凤凰城 | fhc.2635144.xyz");
   const aliases = mergeNodeAliases(defaults, custom);
@@ -119,13 +119,13 @@ test("built-in Singapore and Phoenix aliases merge domains and IPs into named ma
 
   const hosts = [
     { id: 10, name: "新加坡-data", ip: "82.109.96.25" },
-    { id: 11, name: "美国-凤凰城", ip: "198.51.100.10" },
+    { id: 11, name: "美国-凤凰城", ip: "198.134.25.8" },
     { id: 12, name: "Entry", ip: "192.0.2.10" },
   ];
   const rules = [
     { id: 1, hostId: 12, targetIp: "sg.2635144.xyz", targetPort: 443, protocol: "tcp" },
     { id: 2, hostId: 12, targetIp: "82.109.96.25", targetPort: 8443, protocol: "tcp" },
-    { id: 3, hostId: 12, targetIp: "fhc.2635144.xyz", targetPort: 443, protocol: "tcp" },
+    { id: 3, hostId: 12, targetIp: "198.134.25.8", targetPort: 443, protocol: "tcp" },
   ];
   const result = buildTopology(hosts, rules, [], [], [], now, 1, aliases);
   assert.equal(result.edges[0].targetId, "host:10");
