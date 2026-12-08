@@ -445,20 +445,23 @@ function buildProbeJson2(snapshot: ProbeSnapshot, series: any[], contexts: strin
     }
   }
 
+  const relevantPairs = new Set(columns.map((column) => `${column.serviceId}:${column.hostId}`));
+  const relevantSeries = series.filter((row: any) => relevantPairs.has(`${number(row.serviceId)}:${number(row.hostId)}`));
   const seriesByKey = new Map<string, any>();
-  for (const row of series) {
+  for (const row of relevantSeries) {
     const key = `${number(row.serviceId)}:${number(row.hostId)}:${unixSeconds(row.recordedAt)}`;
     seriesByKey.set(key, row);
   }
-  const times = Array.from(new Set(series.map((row: any) => unixSeconds(row.recordedAt)).filter((value: number) => value > 0))).sort((a, b) => a - b);
+  const times = Array.from(new Set(relevantSeries.map((row: any) => unixSeconds(row.recordedAt)).filter((value: number) => value > 0))).sort((a, b) => a - b);
   const data = times.map((time) => {
     const values: Array<number | null> = [time];
     for (const column of columns) {
       const row = seriesByKey.get(`${column.serviceId}:${column.hostId}:${time}`);
       if (!row) { values.push(null); continue; }
-      const count = Math.max(1, number(row.probeCount, 1));
+      const count = Math.max(0, number(row.probeCount));
       const successes = Math.max(0, Math.min(count, number(row.probeSuccesses)));
-      if (column.kind === "success") values.push(successes);
+      if (count <= 0) values.push(null);
+      else if (column.kind === "success") values.push(successes);
       else if (column.kind === "timeout") values.push(count - successes);
       else if (column.kind === "failed") values.push(0);
       else if (column.kind === "sent") values.push(count);
