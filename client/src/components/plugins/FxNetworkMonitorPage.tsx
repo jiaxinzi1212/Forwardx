@@ -12,7 +12,7 @@ import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YA
 import { buildTopology, buildTrafficRateMap, directionTone, formatDate, formatMetric, groupEdges, hostOnline, mergeNodeAliases, number, parseNodeAliases, representativeProbe, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
 
 const ALIAS_KEY = "fx-network-monitor.aliases.v1";
-const POSITION_KEY = "fx-network-monitor.positions.v1";
+const POSITION_KEY = "fx-network-monitor.positions.v2";
 const DEFAULT_NODE_ALIASES: NodeAlias[] = [
   { name: "新加坡 Data", hostName: "新加坡-data", addresses: ["sg.2635144.xyz", "82.109.96.25"] },
   { name: "美国·凤凰城", hostName: "美国-凤凰城", addresses: ["fhc.2635144.xyz"] },
