@@ -25,6 +25,7 @@ import { discordRouter } from "./routers/discord";
 import { trafficBillingRouter } from "./routers/trafficBilling";
 import { tunnelsRouter } from "./routers/tunnels";
 import { usersRouter } from "./routers/users";
+import { fxNetworkMonitorRouter } from "./routers/fxNetworkMonitor";
 
 export const appRouter = router({
   system: systemRouter,
@@ -53,6 +54,7 @@ export const appRouter = router({
   supportTickets: supportTicketsRouter,
   affiliates: affiliatesRouter,
   mcp: mcpRouter,
+  fxNetworkMonitor: fxNetworkMonitorRouter,
 });
 
 export type AppRouter = typeof appRouter;

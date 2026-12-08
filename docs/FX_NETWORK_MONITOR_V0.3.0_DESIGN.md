@@ -176,3 +176,14 @@ The Zstatic node-query directory is supported as a **reference-target catalogue*
 - v0.3.0 import accepts (a) copied plain text from the official node page and (b) the `nodes_v4` / `nodes_v6` JSON shape. It validates hostnames against `.ip.zstaticcdn.com`, deduplicates entries, and labels every imported row `reference-target / unverified`.
 - Import is preview-only in the first slice. It must not automatically launch probes, create ForwardX probe services, or modify host/rule configuration. Database persistence and probe scheduling require a later explicit administrator-confirmed phase.
 - A Zstatic node is a **target**. A probe source must be an independent worker or a public distributed probe whose observed ASN/network metadata is verified. A test launched from MY-NAS measures the NAS's actual Unicom egress toward the reference target; it does not measure Telecom/Mobile egress toward the user's VPS.
+
+
+## 11. MY-NAS Guangdong reference probe data integration
+
+- The standalone probe worker writes JSONL and \`latest.json\` under its own data directory.
+- The ForwardX test panel reads this directory through a **read-only bind mount** at \`/var/lib/fx-network-monitor/guangdong\`.
+- Set \`FX_GUANGDONG_PROBE_DATA_DIR=/var/lib/fx-network-monitor/guangdong\` in the isolated test panel only.
+- The new admin-only read endpoint validates the fixed three Zstatic hostnames, TCP port 80, sample schema, source identity and timestamps. It never accepts a client-supplied path or target.
+- The UI shows latest DNS resolution time and TCP handshake time separately, plus a 24-hour history chart. A missing mount produces an explicit unavailable state.
+- No probe worker token, panel token, Docker socket, or write permission is shared with the panel. The worker keeps outbound-only network access and writes only its own data directory.
+- This is still MY-NAS egress toward Guangdong reference targets. The NAS's configured Unicom access label remains unverified until its actual egress ASN/network is independently checked. It does not measure Telecom/Mobile users toward overseas VPS.

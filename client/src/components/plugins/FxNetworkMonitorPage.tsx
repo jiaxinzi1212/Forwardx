@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 
 import { useEffect } from "react";
 import FxZstaticNodeCatalog from "./FxZstaticNodeCatalog";
+import FxGuangdongProbeCard from "./FxGuangdongProbeCard";
 import { CartesianGrid, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { autoLayout, buildTopology, directionSummaryLabel, directionTone, formatDate, formatMetric, groupEdges, hostOnline, number, parseNodeAliases, representativeProbe, toneColor, WIDTH, NODE_WIDTH, NODE_HEIGHT, type NodeAlias, type ProbeMetric } from "./fxNetworkMonitorModel";
 
@@ -335,6 +336,8 @@ export default function FxNetworkMonitorPage() {
           </CardContent>
         </Card>
       )}
+
+      <FxGuangdongProbeCard />
 
       <FxZstaticNodeCatalog />
 
