@@ -112,6 +112,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Verify Guangdong probe worker (offline tests)
+        run: python3 -m unittest discover -s ops/fx-network-monitor/guangdong-reference-probe -p 'test_*.py' -v
+
       - name: Verify network topology model
         run: node --import tsx --test client/src/components/plugins/fxNetworkMonitorModel.test.ts client/src/components/plugins/fxNetworkMonitorV3Model.test.ts client/src/components/plugins/fxZstaticNodeCatalog.test.ts
 
