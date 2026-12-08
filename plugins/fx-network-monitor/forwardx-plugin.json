@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "fx-network-monitor",
   "name": "FX Network Monitor",
-  "version": "0.3.2",
-  "description": "ForwardX 原生转发拓扑、双向实时流量动画、主机在线状态与 TCP / ICMP 探针监控。",
-  "detailsMarkdown": "**FX Network Monitor v0.3.2。**\n\n直接读取当前 ForwardX 面板数据库中的原生转发规则流量、主机在线状态和探测数据，不使用独立数据库、外部流量导出服务或额外 Agent。\n\n复用 Netdata Topo Ping 的 MIT 拓扑画布经验：多跳 DAG 自动布局、曲线与绕行连线、双向 SVG 流量粒子、速率联动、拖拽、缩放、悬浮高亮和链路详情。保留 MIT 原作者署名，见 `THIRD_PARTY_NOTICES.md`。\n\n默认节点别名：`sg.2635144.xyz` 为新加坡 Data，`fhc.2635144.xyz` 为美国·凤凰城。VPS 健康在线状态直接使用 ForwardX 原生主机状态。探测使用 ForwardX 已配置的 TCPing / ICMP Ping 服务。",
+  "version": "0.4.0",
+  "description": "原作者 Netdata Topo Ping 完整前端体验，直接读取 ForwardX 原生主机、转发规则、实时流量和探针数据。",
+  "detailsMarkdown": "**FX Network Monitor v0.4.0。**\n\n前端直接复用 KJ20051223/netdata-topo-ping 的完整单文件界面、拓扑画布、自动布局、曲线路由、双向流量动画、拖拽缩放、页面编排和探针交互；保留 MIT 原作者版权声明。\n\n底层数据完全来自当前 ForwardX 面板：主机在线状态、转发规则与转发组、SQLite 流量历史、原生 TCPing / ICMP 探针。没有独立 Netdata、第二套数据库或额外 VPS Agent。\n\n默认节点别名：`sg.2635144.xyz` 为新加坡 Data，`fhc.2635144.xyz` 为美国·凤凰城。主机管理仍在 ForwardX 主面板完成；探针管理使用 ForwardX 原生探针服务。",
   "author": "jiaxinzi1212",
   "releaseDate": "2026-12-08",
   "updatedAt": "2026-12-08",
-  "changelog": "v0.3.2：复用成熟 MIT 拓扑画布交互；流量直接读取当前 ForwardX 数据库；主机在线状态直接读取 ForwardX hosts.options；仅使用 ForwardX 原生 TCPing / ICMP Ping 探针；移除广东三网独立 Worker、外部 JSON 流量桥和重复主机状态服务。",
+  "changelog": "v0.4.0：以原作者完整 Netdata Topo Ping 前端替换自制画布；新增 ForwardX 原生数据兼容 API；实时流量、主机在线状态、规则关系和探针全部来自当前 ForwardX 面板；不安装 Netdata、不增加独立数据库或 VPS Agent。",
   "tags": [
     "network",
     "topology",
@@ -40,9 +40,9 @@
     {
       "id": "topology",
       "title": "网络拓扑",
-      "description": "ForwardX 原生多跳转发拓扑、双向实时流量动画、主机在线状态与 TCP / ICMP 探针。",
+      "description": "原作者完整拓扑前端体验，ForwardX 原生数据适配。",
       "contentType": "markdown",
-      "content": "FX Network Monitor v0.3.2\n\n直接读取当前 ForwardX 数据库中的规则流量和主机在线状态；使用 ForwardX 原生 TCPing / ICMP Ping 探针；复用成熟拓扑画布的 DAG 自动布局、曲线绕行、双向粒子、拖拽缩放和悬浮交互。默认节点别名：新加坡 Data、美国·凤凰城。"
+      "content": "Netdata Topo Ping 原作者完整前端，直接读取 ForwardX 原生主机、规则、流量与 TCP / ICMP 探针。"
     }
   ]
 }
