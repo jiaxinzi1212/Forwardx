@@ -42,7 +42,7 @@ test("TCP normal plus failed ICMP is yellow, ICMP only never verifies business T
   const [tcp]=nativeRuleMeasurements(runtimeRuleProbes([rule()]),[row()],now);
   const icmp={method:"ping",source:"independent-icmp",measurement:serviceMeasurement(service(),2,[row({serviceId:19,probeCount:5,probeSuccesses:0,isTimeout:true})],now)};
   assert.equal(linkHealth([{...tcp,businessMatched:true},icmp],true).state,"warn");
-  const only=linkHealth([icmp],false);assert.equal(only.tcpHealthy,false);assert.notEqual(only.state,"bad");
+  const only=linkHealth([icmp],false);assert.equal(only.tcpHealthy,false);assert.equal(only.state,"warn");
 });
 test("fresh native observations take priority, with a fresh exact independent TCP fallback when native data expire",()=>{
   const [native]=nativeRuleMeasurements(runtimeRuleProbes([rule()]),[row()],now);
@@ -64,7 +64,7 @@ test("legacy zero-default counters with a successful timeout flag do not become 
   assert.equal(m.state,"unknown");assert.equal(m.totals.attempts,0);assert.equal(m.latestAt,null);assert.equal(m.rejectedLegacyRows,1);
 });
 test("severe TCP loss needs enough observations and remains distinct from sparse reporting",()=>{
-  assert.equal(summarizeRows([row({probeCount:12,probeSuccesses:3})],now,390).state,"bad");
+  assert.equal(summarizeRows([row({probeCount:12,probeSuccesses:3})],now,390).state,"warn");
   assert.equal(summarizeRows([row({probeCount:3,probeSuccesses:1})],now,390).state,"warn");
 });
 test("only a single-host owned topology probe grants mutation rights",()=>{

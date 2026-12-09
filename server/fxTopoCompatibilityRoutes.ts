@@ -531,7 +531,7 @@ export async function buildMetaResponse(userId = 0) {
       && exclusiveTopologyService(s, userId, number(p.hostId))), measurement: withoutRows(p.measurement),
       ruleMeasurements: p.ruleMeasurements?.map(withoutRows) })),
     topology,
-    native: { version: "0.5.1", generatedAt: Math.floor(Date.now() / 1000), links,
+    native: { version: "0.5.2", generatedAt: Math.floor(Date.now() / 1000), links,
       ruleTraffic: snapshot.ruleTraffic, hostTraffic: snapshot.hostTraffic, trafficSources: sources,
       trafficGraph: snapshot.edges.map(e=>({from:e.from,to:e.to})),
       coverage: { runtimeRules: snapshot.nativeProbes.reduce((sum,p) => sum + p.ruleIds.length, 0), endpoints: snapshot.nativeProbes.length,

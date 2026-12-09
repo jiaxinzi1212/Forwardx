@@ -9,8 +9,6 @@
     const m=probe.measurement || {}, tcp=probe.method==='tcping', fresh=m.fresh && age(native,m.latestAt,now)<=m.maxAgeSeconds;
     let state=m.state || 'unknown',reason=m.reason || '暂无有效采样';
     if(m.latestAt && !fresh && state!=='warming') {state='unknown';reason='采样已过期，未推断业务中断';}
-    if(tcp && !probe.businessMatched && state!=='warming') {state='unknown';reason='TCP端口与业务关系未验证';}
-    if(!tcp && state==='good') state='unknown';
     const recent=m.recent || {}, t=m.totals || {};
     return {state,reason,stale:!fresh,fresh,rtt:fresh?recent.latencyMs:null,
       probe:fresh ? (recent.failures===recent.attempts && recent.attempts ? 'failed' : 'success') : null,
@@ -20,32 +18,25 @@
   }
   function groupStatus(probes, native, now, business) {
     probes=preferNative(probes,native,now);
-    const tcp=probes.filter(p=>p.method==='tcping' && p.businessMatched),icmp=probes.filter(p=>p.method==='ping');
-    const states=tcp.map(p=>probeStatus(p,native,now));
-    let state='unknown',reason='业务端口未验证';
-    if(states.length && states.every(s=>s.state==='bad')) {state='bad';reason='业务TCP端口持续失败';}
-    else if(states.some(s=>s.state==='bad'||s.state==='warn') || (states.some(s=>s.state==='good') && states.some(s=>s.state==='unknown'||s.state==='warming'))) {state='warn';reason='部分业务端口异常或未知';}
-    else if(states.length && states.every(s=>s.state==='good')) {state='good';reason='业务TCP连接正常；UDP与应用协议未验证';}
-    else if(states.some(s=>s.state==='warming') || (!states.length && probes.some(p=>probeStatus(p,native,now).state==='warming'))) {state='warming';reason='新配置正在积累样本';}
-    const icmpBad=icmp.some(p=>{const s=probeStatus(p,native,now);return s.fresh && (p.measurement.recent?.failures||0)>0;});
-    if(icmpBad && state!=='bad') {state='warn';reason=states.length?'业务TCP按端口判断；辅助ICMP异常':'仅ICMP异常；业务端口未验证';}
-    if(!probes.length && !business) {state='display';reason='仅展示，未探测';}
-    const valid=states.filter(s=>s.fresh && Number.isFinite(s.rtt));
-    const fallback=!states.length?icmp.map(p=>probeStatus(p,native,now)).filter(s=>s.fresh && Number.isFinite(s.rtt)):[];
-    const selected=valid.length?valid:fallback;
-    const rtt=selected.length?selected.reduce((sum,s)=>sum+s.rtt,0)/selected.length:null;
-    const affected=tcp.filter((p,i)=>states[i].state==='bad'||states[i].state==='warn').map(p=>p.targetPort);
-    if(affected.length) reason+='；关注TCP端口 '+[...new Set(affected)].join('、');
-    const accumulating=tcp.filter((p,i)=>states[i].state==='warming');
-    if(accumulating.length) reason+='；'+accumulating.map(p=>'TCP '+p.targetPort).join('、')+' 等待当前配置的有效样本，不代表故障';
-    const unknown=tcp.filter((p,i)=>states[i].state==='unknown');
-    if(unknown.length)reason+='；TCP '+unknown.map(p=>p.targetPort).join('、')+' 数据过期或未知，未认定业务中断';
-    if(state==='warming')reason='当前配置正在积累样本；历史配置不混入，等待新鲜且足量的数据，不代表故障';
-    const businessVerified=states.length>0 && states.every((s,i)=>s.fresh && Number.isFinite(s.rtt) && ['good','warn'].includes(s.state)
-      && tcp[i].measurement?.recent?.attempts>0 && tcp[i].measurement.recent.failures===0);
-    return {state,reason,rtt,businessVerified,latencyKind:valid.length?'TCP':fallback.length?'ICMP':'未知',stale:states.length>0 && states.every(s=>!s.fresh),count:probes.length,
-      rttText:rtt===null?(state==='display'?'仅展示':state==='warming'?'积累采样':'暂无有效采样'):(tcp.length?'TCP ':'ICMP ')+rtt.toFixed(1)+' ms'};
+    const states=probes.map(p=>probeStatus(p,native,now)),valid=states.filter(s=>s.fresh);
+    let state='unknown',reason='采样缺失或过期';
+    if(!probes.length){state=business?'unknown':'display';reason='暂无已配置网络探测';}
+    else if(states.some(s=>s.state==='warming')){state='warming';reason='正在积累当前配置有效样本，不代表故障';}
+    else if(valid.length!==states.length){state='unknown';reason='部分采样缺失或过期，不能确认全部探测状态';}
+    else if(states.every(s=>s.state==='bad')){state='bad';reason='已配置的网络探测持续全部失败';}
+    else if(states.some(s=>s.state==='bad'||s.state==='warn')){state='warn';reason='延迟波动、部分丢包或部分探测方式失败';}
+    else if(states.every(s=>s.state==='good')){state='good';reason='已配置的网络探测正常；业务可用性未验证';}
+    const labels=probes.filter((p,i)=>['warn','bad'].includes(states[i].state)).map(p=>p.method==='ping'?'ICMP':'TCP '+p.targetPort);
+    if(labels.length)reason+='；关注 '+labels.join('、');
+    const samples=states.filter(s=>s.fresh && Number.isFinite(s.rtt)),kinds=[...new Set(probes.filter((p,i)=>states[i].fresh && Number.isFinite(states[i].rtt)).map(p=>p.method==='ping'?'ICMP':'TCP'))];
+    const rtt=samples.length?samples.reduce((n,s)=>n+s.rtt,0)/samples.length:null;
+    const latencyKind=kinds.length>1?'混合':kinds[0]||'未知';
+    const networkVerified=states.length>0 && states.every(s=>s.fresh && Number.isFinite(s.rtt) && ['good','warn'].includes(s.state));
+    const businessVerified=probes.length>0 && probes.every((p,i)=>p.method==='tcping' && p.businessMatched && states[i].fresh && p.measurement?.recent?.failures===0);
+    return {state,reason,rtt,networkVerified,businessVerified,latencyKind,count:probes.length,stale:valid.length!==states.length,
+      rttText:rtt===null?(state==='warming'?'积累采样':'暂无有效采样'):latencyKind+' '+rtt.toFixed(1)+' ms'};
   }
+
   function preferNative(probes,native,now) {
     const groups=new Map(),result=probes.filter(p=>p.method!=='tcping');
     const normalized=v=>String(v||'').trim().toLowerCase().replace(/^\[|\]$/g,'').replace(/\.$/,'');
@@ -100,8 +91,8 @@
   function routeSummary(hops) {
     const kinds=[...new Set(hops.filter(h=>Number.isFinite(h.rtt)).map(h=>h.latencyKind||'未知'))];
     const latencyKind=kinds.length>1?'混合':kinds[0]||'未知';
-    return {latencyKind,businessVerified:hops.length>0 && hops.every(h=>h.businessVerified===true && h.latencyKind==='TCP' && Number.isFinite(h.rtt)),
-      latencyLabel:latencyKind+' 分段RTT之和（非端到端实测）'};
+    return {latencyKind,networkVerified:hops.length>0 && hops.every(h=>h.networkVerified===true && Number.isFinite(h.rtt)),
+      businessVerified:hops.length>0 && hops.every(h=>h.businessVerified===true),latencyLabel:latencyKind+' 分段网络RTT之和（非端到端实测）'};
   }
   function bindingOptions(edge,native,graph,probes) {
     graph=[...(native.trafficGraph||[]),...graph];

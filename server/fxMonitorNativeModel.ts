@@ -77,17 +77,21 @@ export function summarizeRows(input: MonitorRow[], now: number, maxAge: number, 
       latencySpreadMs:latencies.length>1 ? Math.max(...latencies)-Math.min(...latencies) : null };
   }
   const recent=stats(healthRows), totals=stats(rows.filter(r => seconds(r.recordedAt)>=now-1800));
+  const baselineSamples=rows.filter(r=>seconds(r.recordedAt)<now-300 && seconds(r.recordedAt)>=now-1800 && Number(r.probeSuccesses)>0 && r.latencyMs!==null)
+    .map(r=>Number(r.latencyMs)).filter(Number.isFinite).sort((a,b)=>a-b);
+  const baselineMs=baselineSamples.length>=3?baselineSamples[Math.floor(baselineSamples.length/2)]:null;
   let state: MonitorState="unknown", reason=candidates.length>rows.length && !rows.length ? "历史计数与超时标志不一致，未解释为业务失败" : "暂无有效采样";
   if (at!==null && !fresh) reason="采样已过期；上报间隔与网络故障分开判断";
   else if (fresh && recent.attempts>0) {
-    const severe = (recent.attempts>=9 && Number(recent.failurePercent)>=50)
+    const severe = (recent.attempts>=9 && recent.failures===recent.attempts)
       || (recent.failures===recent.attempts && latest?.healthStatus==="unhealthy" && !latest.healthPending);
     state=severe ? "bad" : recent.failures>0 ? "warn" : "good";
-    reason=severe ? "业务TCP持续失败或原生健康检查确认异常" : recent.failures>0 ? "部分探测失败" : "TCP连接层探测正常；未验证UDP或应用协议";
-    if (state==="good" && recent.latencySpreadMs!==null && recent.latencySpreadMs>Math.max(20,(recent.latencyMs || 0)*0.5)) {state="warn";reason="TCP可达，近期建连延迟波动";}
+    reason=severe ? "已配置的网络探测持续全部失败" : recent.failures>0 ? "部分探测失败" : "网络探测正常；业务可用性未验证";
+    if (state==="good" && recent.latencySpreadMs!==null && recent.latencySpreadMs>Math.max(20,(recent.latencyMs || 0)*0.5)) {state="warn";reason="网络可达，近期延迟相对基线波动";}
+    if(state==="good" && baselineMs!==null && recent.latencyMs!==null && recent.latencyMs>baselineMs+Math.max(20,baselineMs*0.5)) {state="warn";reason="网络可达，近期延迟高于当前配置动态基线";}
     if (since>now-90 && rows.length<2) {state="warming";reason="新配置正在积累有效样本";}
   } else if (since>now-390) {state="warming";reason="新配置正在等待首批有效样本";}
-  return {state,reason,fresh,latestAt:at,maxAgeSeconds:maxAge,recent,totals,rejectedLegacyRows:candidates.length-rows.length,countSource:"已入库探测批次；非未上报尝试的估算",rows};
+  return {state,reason,fresh,latestAt:at,maxAgeSeconds:maxAge,recent,totals,baselineMs,rejectedLegacyRows:candidates.length-rows.length,countSource:"已入库探测批次；非未上报尝试的估算",rows};
 }
 export function nativeRuleMeasurements(probes: any[], rows: MonitorRow[], now: number) {
   return probes.map(p => {
@@ -105,28 +109,22 @@ export function serviceMeasurement(service: any, hostId: number, rows: MonitorRo
   const measurement=summarizeRows(changed?[]:rows.filter(r=>Number(r.serviceId)===Number(service.id) && Number(r.hostId)===hostId),now,
     Math.max(90,Number(service.intervalSeconds || 30)*3),seconds(service.createdAt));
   if (changed) Object.assign(measurement,{state:"warming",reason:"旧serviceId配置曾更新且历史无版本；请创建替代探针隔离统计",fresh:false,historyUnverified:true});
-  if (service.method==="ping" && !changed) {
-    if (measurement.state==="bad") measurement.state="warn";
-    measurement.reason=measurement.fresh ? (measurement.recent.failures>0 ? "ICMP回包异常；业务端口未验证" : "ICMP网络可达；业务端口未验证") : measurement.reason;
-  }
+  if(service.method==="ping" && !changed && measurement.fresh && measurement.state!=="warming" && (measurement.state==="good" || measurement.recent.failures>0))
+    measurement.reason=measurement.recent.failures>0?"ICMP丢包或持续失败；不等同于业务中断":"ICMP网络可达；业务可用性未验证";
   return measurement;
 }
 export function linkHealth(probes: any[], hasBusiness: boolean) {
-  probes = preferNativeProbes(probes);
-  const tcp=probes.filter(p=>p.method==="tcping" && p.businessMatched),icmp=probes.filter(p=>p.method==="ping");
-  const relevant=tcp.length ? tcp : hasBusiness ? [] : probes;
-  const bad=tcp.filter(p=>p.measurement.state==="bad"), good=tcp.filter(p=>p.measurement.state==="good");
-  const abnormal=tcp.filter(p=>p.measurement.state==="warn" || p.measurement.state==="bad");
-  const pending=tcp.filter(p=>["warming","unknown"].includes(p.measurement.state));
-  let state:MonitorState="unknown",reason="业务端口未验证";
-  if (tcp.length && bad.length===tcp.length) {state="bad";reason="业务TCP端口持续失败";}
-  else if (abnormal.length || (good.length && pending.length)) {state="warn";reason="部分业务端口异常或未知";}
-  else if (good.length===tcp.length && tcp.length) {state="good";reason="全部已匹配业务TCP端口正常；UDP与应用未验证";}
-  else if (relevant.some(p=>p.measurement.state==="warming")) {state="warming";reason="正在积累配置对应样本";}
-  if (icmp.some(p=>p.measurement.fresh && p.measurement.recent.failures>0) && state!=="bad") {state="warn";reason=tcp.length ? "业务TCP状态按端口判断；辅助ICMP异常" : "仅ICMP异常，业务端口未验证";}
-  if (!probes.length && !hasBusiness) {state="display";reason="仅拓扑展示，未探测";}
-  return {state,reason,abnormalPorts:abnormal.map(p=>({port:p.targetPort,reason:p.measurement.reason,source:p.source})),
-    unknownPorts:pending.map(p=>p.targetPort),tcpHealthy:tcp.length>0 && tcp.every(p=>p.measurement.state==="good"),udpVerified:false,applicationVerified:false};
+  probes=preferNativeProbes(probes);
+  const states=probes.map(p=>p.measurement),valid=states.filter(m=>m.fresh);
+  let state:MonitorState="unknown",reason="采样缺失或过期";
+  if(!probes.length){state=hasBusiness?"unknown":"display";reason="暂无已配置网络探测";}
+  else if(states.some(m=>m.state==="warming")){state="warming";reason="正在积累当前配置有效样本，不代表故障";}
+  else if(valid.length!==states.length){state="unknown";reason="部分采样缺失或过期，不能确认全部探测状态";}
+  else if(states.every(m=>m.state==="bad")){state="bad";reason="已配置的网络探测持续全部失败";}
+  else if(states.some(m=>m.state==="bad"||m.state==="warn")){state="warn";reason="延迟波动、部分丢包或部分探测方式失败";}
+  else if(states.every(m=>m.state==="good")){state="good";reason="已配置的网络探测正常；业务可用性未验证";}
+  return {state,reason,abnormalPorts:probes.filter(p=>["bad","warn"].includes(p.measurement.state)).map(p=>({port:p.targetPort,method:p.method,reason:p.measurement.reason,source:p.source})),
+    unknownPorts:probes.filter(p=>!p.measurement.fresh).map(p=>p.targetPort),tcpHealthy:probes.some(p=>p.method==="tcping")&&probes.filter(p=>p.method==="tcping").every(p=>p.measurement.state==="good"),udpVerified:false,applicationVerified:false};
 }
 export function preferNativeProbes(probes: any[]) {
   const groups=new Map<string,any[]>(),result=probes.filter(p=>p.method!=="tcping");

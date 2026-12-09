@@ -1,0 +1,105 @@
+name: FX Network Monitor v0.5.2 Native Data Image
+
+on:
+  push:
+    branches: [feat/fx-network-monitor-v0.5.2]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: fx-network-monitor-v0.5.2-image
+  cancel-in-progress: false
+
+env:
+  IMAGE_NAME: ghcr.io/jiaxinzi1212/forwardx
+  IMAGE_TAG: fx-network-monitor-v0.5.2
+
+jobs:
+  verify-build-publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Traffic binding persistence, separate intervals, batch safety and route regression tests
+        run: pnpm test:fx-monitor
+      - name: Type check frontend and backend
+        run: pnpm exec tsc --noEmit -p tsconfig.json
+      - name: Read panel version
+        id: version
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish reviewed source only
+        id: image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
+            ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.title=ForwardX FX Network Monitor v0.5.2
+            org.opencontainers.image.description=Native rule probes, exact rule traffic and history-safe topology management
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.forwardx.network-monitor.version=0.5.2
+          build-args: |
+            FORWARDX_VERSION=${{ steps.version.outputs.version }}
+          cache-from: |
+            type=gha,scope=fx-network-monitor-v0.5.2-amd64
+            type=gha,scope=fx-network-monitor-v0.5.1-amd64
+          cache-to: type=gha,mode=max,scope=fx-network-monitor-v0.5.2-amd64
+      - name: Verify immutable image on GitHub runner
+        env:
+          EXPECTED_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="${IMAGE_NAME}:${IMAGE_TAG}-${EXPECTED_REVISION}"
+          docker pull "$IMAGE"
+          test "$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$EXPECTED_REVISION"
+          test "$(docker image inspect "$IMAGE" --format '{{index .Config.Labels "org.forwardx.network-monitor.version"}}')" = "0.5.2"
+          docker run --rm --entrypoint node "$IMAGE" -e '
+            const fs = require("node:fs");
+            const Database = require("better-sqlite3");
+            const db = new Database(":memory:");
+            if (db.prepare("select 1").pluck().get() !== 1) throw new Error("SQLite runtime smoke check failed");
+            db.close();
+            if (process.arch !== "x64") throw new Error("Expected linux/amd64");
+            const html = fs.readFileSync("client/dist/fx-network-monitor/index.html", "utf8");
+            if (!html.includes("native-state.js?v=0.5.2")) throw new Error("Native UI adapter absent");
+            if (!fs.existsSync("client/dist/fx-network-monitor/native-state.js")) throw new Error("Native state asset absent");
+            console.log("Native UI assets, SQLite and architecture verified; no production connection or deployment");
+          '
+      - name: Record immutable build result
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+          PANEL_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          node -e 'require("node:fs").writeFileSync("fx-v0.5.2-build.json", JSON.stringify({commit:process.env.GITHUB_SHA,image:process.env.IMAGE_NAME,tag:process.env.IMAGE_TAG,immutableTag:process.env.IMAGE_TAG+"-"+process.env.GITHUB_SHA,digest:process.env.DIGEST,platform:"linux/amd64",moduleVersion:"0.5.2",panelVersion:process.env.PANEL_VERSION,deployed:false},null,2))'
+          echo "### FX Network Monitor v0.5.2" >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit: ${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: ${IMAGE_NAME}:${IMAGE_TAG}-${GITHUB_SHA}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Digest: ${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Built and verified on GitHub runner. Production not modified." >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fx-network-monitor-v0.5.2-build
+          path: fx-v0.5.2-build.json

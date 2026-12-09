@@ -40,7 +40,7 @@ export function trafficSources(snapshot: any): TrafficSource[] {
     const e = snapshot.edges.find((e: any) => e.businessRules?.some((b: any) => b.id === ruleId));
     return {key: `rule_${ruleId}@host-${hostId}`, aliases: [`rule_${ruleId}@${snapshot.hostNameById.get(hostId)}`],
       kind: "rule" as const, hostId, ruleId, targetIp: r.targetIp, targetPort: Number(r.targetPort), from: `host-${hostId}`, to: e?.to,
-      label: `规则 #${ruleId} · ${r.targetIp}:${r.targetPort} · ${String(r.protocol).toUpperCase()}`};
+      label: `${snapshot.hostNameById.get(hostId) || "主机 #"+hostId} · ${r.name || "未命名规则"} · 规则 #${ruleId} · 入口端口 ${r.sourcePort} → ${r.targetIp}:${r.targetPort} · ${String(r.protocol).toUpperCase()}`};
   }), ...snapshot.hosts.map((h: any) => ({key: `HOST@${h.id}`, kind: "host" as const, hostId: Number(h.id),
     from: `host-${h.id}`, label: `${h.name} · 整机流量参考`}))];
 }

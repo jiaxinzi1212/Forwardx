@@ -70,14 +70,14 @@ test("actual embedded UI renders per-port native sources, Agent status and safe 
     assert.ok(w.document.getElementById('probe-filter-form'));
     assert.equal(h.computeGlobalTraffic(h.getConfig().nodes).inKbps,10000);
     assert.ok(w.document.getElementById('traffic-scope-note').textContent.includes('按hostId每台计一次'));
-    assert.equal(w.document.getElementById('bp-port').value,'',"no guessed 443 default");
+    assert.equal(w.document.getElementById('bp-port').value,'443',"default network TCP port");
     assert.ok(w.document.body.textContent.includes('共享探针只读'));
     const nodes=new Map(['a','b','c','d','e'].map(id=>[id,{id,name:id}]));
     const routes=h.enumerateChainRoutes([
-      {id:'fast-icmp',from:'a',to:'b',rtt:1,state:'unknown',latencyKind:'ICMP',businessVerified:false},
-      {id:'tcp',from:'a',to:'c',rtt:20,state:'good',latencyKind:'TCP',businessVerified:true},
-      {id:'mixed-1',from:'a',to:'d',rtt:1,state:'good',latencyKind:'TCP',businessVerified:true},
-      {id:'mixed-2',from:'d',to:'e',rtt:1,state:'unknown',latencyKind:'ICMP',businessVerified:false}
+      {id:'fast-icmp',from:'a',to:'b',rtt:1,state:'unknown',latencyKind:'ICMP',networkVerified:false},
+      {id:'tcp',from:'a',to:'c',rtt:20,state:'good',latencyKind:'TCP',networkVerified:true},
+      {id:'mixed-1',from:'a',to:'d',rtt:1,state:'good',latencyKind:'TCP',networkVerified:true},
+      {id:'mixed-2',from:'d',to:'e',rtt:1,state:'unknown',latencyKind:'ICMP',networkVerified:false}
     ],null,nodes);
     assert.equal(routes[0].key,'a>c','unverified fast ICMP or mixed sums cannot outrank verified business TCP');
     assert.equal(routes.find((r:any)=>r.key==='a>d>e').latencyKind,'混合');

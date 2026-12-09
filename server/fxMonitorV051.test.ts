@@ -73,5 +73,5 @@ test("yellow causes identify the affected TCP port; accumulation says it is not 
   const warning=ui.groupStatus([p],native,now*1000,true);
   assert.match(warning.reason,/12562/);assert.equal(warning.businessVerified,true);assert.equal(warning.latencyKind,"TCP");
   const warming=ui.groupStatus([{...p,measurement:{...p.measurement,state:"warming"}}],native,now*1000,true);
-  assert.equal(warming.businessVerified,false);assert.match(warming.reason,/不代表故障/);
+  assert.equal(warming.networkVerified,false);assert.match(warming.reason,/不代表故障/);
 });

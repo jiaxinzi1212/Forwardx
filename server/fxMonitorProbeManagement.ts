@@ -30,8 +30,8 @@ export async function manageFxProbe(ctx:any,body:any,allowedTarget:(host:any,tar
   if(!ctx.user || ctx.user.role!=="admin")fail(ctx.user?403:401,"需要ForwardX管理员权限");
   const sourceId=Number(String(body.agent||"").match(/^host-(\d+)$/)?.[1]);
   const targetId=Number(String(body.targetNodeId||"").match(/^host-(\d+)$/)?.[1]);
-  const target=String(body.host||"").trim(),port=Number(body.port),mode=String(body.mode);
-  if(!["icmp","tcp_only","tcp"].includes(mode) || (mode!=="icmp" && (!Number.isInteger(port)||port<1||port>65535)))fail(400,"请填写真实业务端口；不默认使用443");
+  const target=String(body.host||"").trim(),port=Number(body.port ?? 443),mode=String(body.mode);
+  if(!["icmp","tcp_only","tcp"].includes(mode) || (mode!=="icmp" && (!Number.isInteger(port)||port<1||port>65535)))fail(400,"请填写有效TCP端口（默认443）");
   const oldKeyMatch=String(body.key||"").match(/^fx-svc-(\d+)-h(\d+)$/);
   return withKeyedTaskLock(`fx-monitor-probes:${sourceId}`,()=>withKeyedTaskLock(oldKeyMatch?probeHealthLock(Number(oldKeyMatch[1])):`fx-monitor-create:${sourceId}`,()=>db.withDatabaseTransaction(async()=>{
     const [hosts,services,rules]=await Promise.all([db.getHostOptions(),db.getHostProbeServices(),db.getForwardRulesForAgent()]);

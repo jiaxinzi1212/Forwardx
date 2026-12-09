@@ -1073,9 +1073,9 @@
     <div class="canvas-pop" id="canvas-pop" hidden></div>
     <svg class="topo-svg" id="topo-svg" xmlns="http://www.w3.org/2000/svg"></svg>
     <div class="topo-legend" aria-hidden="true">
-      <span data-state="good"><span class="dot"></span>有效业务TCP正常</span>
+      <span data-state="good"><span class="dot"></span>有效网络探测正常</span>
       <span data-state="warn"><span class="dot"></span>部分端口或辅助ICMP异常</span>
-      <span data-state="bad"><span class="dot"></span>业务TCP严重异常</span>
+      <span data-state="bad"><span class="dot"></span>网络探测持续全部失败</span>
       <span data-state="warming"><span class="dot"></span>积累采样</span>
       <span><i class="legend-dash"></i>仅展示未探测</span>
       <span><i style="width:18px;border-top:2px solid #64748b"></i>过期或未知</span>
@@ -1132,8 +1132,8 @@
     <p>节点与链路支持在线自定义编辑（自动保存在浏览器本地，可导出 JSON 备份）；新增或移除 ForwardX 探测后自动适配拓扑。面板时间为 UTC+8。</p>
     <details>
       <summary>原生采样与健康状态规则</summary>
-      <p>页面复用ForwardX原生Agent的采样计划，不自行发包。独立业务TCP默认30秒，辅助ICMP默认60秒；规则稳定上报可能经过5分钟节流，390秒内有效采样不会因稀疏而补成失败。</p>
-      <p>失败率和丢包率按原生计数计算，延迟按成功次数加权。TCP至少9次近期尝试且失败率不少于50%，或原生健康确认失败时判严重异常；部分端口、延迟波动或辅助ICMP失败显示黄色。只有ICMP时业务端口未验证，配置变更前历史不改作新协议。分段延迟相加是估算，不是端到端业务测试。</p>
+      <p>页面复用ForwardX原生Agent的采样计划，不自行发包。独立TCP默认30秒，辅助ICMP默认60秒；规则稳定上报可能经过5分钟节流，390秒内有效采样不会因稀疏而补成失败。</p>
+      <p>失败率和丢包率按原生计数计算，延迟按成功样本加权并保留动态相对基线。只有已配置探测均持续全部失败才判红；延迟波动、部分丢包或部分方式失败为黄色。缺失、过期或纯展示为灰色，当前配置样本积累为蓝色。网络可达不等于代理业务可用；分段网络RTT之和不是端到端实测。</p>
     </details>
   </footer>
   </div>
@@ -1192,7 +1192,7 @@
     </div>
   </form>
 </div>
-<script src="/fx-network-monitor/native-state.js?v=0.5.1"></script>
+<script src="/fx-network-monitor/native-state.js?v=0.5.2"></script>
 <script>
 (() => {
   'use strict';
@@ -1250,7 +1250,7 @@
   const THRESHOLDS = {rtt:{warn:60, bad:120}, failure:{warn:1, bad:10}};
   const BASELINE_STORAGE_KEY = 'nd_topo_baselines_v1', BASELINE_TTL_MS = 24 * 3600 * 1000, BASELINE_REFRESH_MS = 5 * 60 * 1000, HARD_BAD_RTT_MS = 1000;
   const PROBE_LABELS = {success:'成功', timeout:'超时', failed:'失败'};
-  const STATE_LABELS = {good:'业务TCP正常', warn:'需关注', bad:'业务TCP异常', warming:'积累采样', display:'仅展示未探测', unknown:'过期或未知', loading:'读取中'};
+  const STATE_LABELS = {good:'网络探测正常', warn:'需关注', bad:'网络探测异常', warming:'积累采样', display:'仅展示未探测', unknown:'过期或未知', loading:'读取中'};
   const ROLE_LABELS = {user:'用户', entry:'入口', relay:'中转', exit:'落地'};
   const FLAGS = {
     CN: {name:'中国大陆', svg:'<rect width="18" height="12" rx="1.5" fill="#de2910"/><polygon points="3.6,2.1 4.1,3.7 5.8,3.7 4.4,4.6 4.9,6.2 3.6,5.2 2.3,6.2 2.8,4.6 1.4,3.7 3.1,3.7" fill="#ffde00"/><circle cx="7.2" cy="2.1" r=".55" fill="#ffde00"/><circle cx="8.2" cy="3.4" r=".55" fill="#ffde00"/><circle cx="8.1" cy="5.0" r=".55" fill="#ffde00"/><circle cx="7.0" cy="6.1" r=".55" fill="#ffde00"/>'},
@@ -3155,8 +3155,8 @@
     const counts = {good:0, warn:0, bad:0, unknown:0, warming:0, display:0}, counted = new Set();
     for (const e of full.edges) {
       if (!attempted) continue;
-      const identity=e.probeKey || 'static:'+e.id;if(counted.has(identity))continue;counted.add(identity);
-      const s = e.probeKey ? getProbeStatus(e.probeKey).state : 'display';
+      const identity=e.from+'->'+e.to;if(counted.has(identity))continue;counted.add(identity);
+      const s = e.probeKey ? edgeGroupMetrics({from:e.from,to:e.to,items:full.edges.filter(x=>x.from===e.from && x.to===e.to)}).state : 'display';
       if (counts[s] !== undefined) counts[s]++;
     }
     const canSort = isAdminUnlocked() && edges.length > 1;
@@ -3312,7 +3312,7 @@
     const total = Object.values(counts).reduce((sum,n)=>sum+n,0);
     const online = counts.good;
     const abnormal = counts.warn + counts.bad;
-    setKpi(1, '业务TCP正常项', attempted ? `<span style="color:var(--good)">${online}</span><small>/ ${total}</small>` : '—');
+    setKpi(1, '网络正常链路', attempted ? `<span style="color:var(--good)">${online}</span><small>/ ${total}</small>` : '—');
     setKpi(2, '总入站速率', tr ? esc(formatRate(tr.inKbps)) : '—');
     setKpi(3, '总出站速率', tr ? esc(formatRate(tr.outKbps)) : '—');
     setKpi(4, '异常链路', attempted ? `<span style="color:${counts.bad ? 'var(--bad)' : counts.warn ? 'var(--warn)' : 'var(--fg)'}">${abnormal}<small>段</small></span>` : '—');
@@ -3379,24 +3379,24 @@
     if (cntEl) cntEl.textContent = String(shown.length);
     if (clrBtn) clrBtn.hidden = !selectedRouteKey;
     const hTitle = byId('rail-hero-title'), hClock = byId('rail-hero-clock'), hSub = byId('rail-hero-sub');
-    const fastest = shown.find(r => r.businessVerified && r.total !== null && r.missing === 0 && r.worstState !== 'bad');
-    if (hTitle) hTitle.textContent = counts.bad ? `业务异常 ${counts.bad} 项` : counts.warn ? `需关注 ${counts.warn} 项` : counts.warming ? `积累采样 ${counts.warming} 项` : counts.unknown ? `数据未知 ${counts.unknown} 项` : counts.display ? '含仅展示连线' : counts.good ? '已测业务TCP正常' : '暂无已验证业务TCP';
+    const fastest = shown.find(r => r.networkVerified && r.total !== null && r.missing === 0 && r.worstState !== 'bad');
+    if (hTitle) hTitle.textContent = counts.bad ? `网络异常 ${counts.bad} 项` : counts.warn ? `需关注 ${counts.warn} 项` : counts.warming ? `积累采样 ${counts.warming} 项` : counts.unknown ? `数据未知 ${counts.unknown} 项` : counts.display ? '含仅展示连线' : counts.good ? '已配置网络探测正常' : '暂无有效网络探测';
     if (hClock) hClock.textContent = clock.format(Date.now());
     if (hSub) {
       if (fastest && fastest.total !== null) {
         const fChain = fastest.nodeNames.join(' → ');
-        hSub.innerHTML = `已验证业务TCP中分段RTT之和最小：<strong>${esc(fChain)}</strong>，<strong>${num(fastest.total, 1)} ms</strong>（非端到端实测）。`;
-      } else { hSub.textContent = '暂无完整已验证业务TCP路线；ICMP、混合和采样中路线只作参考，不参与最快排序。'; }
+        hSub.innerHTML = `有效网络探测中分段RTT之和最小：<strong>${esc(fChain)}</strong>，<strong>${num(fastest.total, 1)} ms</strong>（非端到端实测）。`;
+      } else { hSub.textContent = '暂无完整有效网络探测路线；TCP、ICMP或混合有效分段均可排序；采样缺失、过期或积累阶段只作参考。'; }
     }
     if (!shown.length) { listEl.innerHTML = '<div class="notice" style="margin:6px">暂无完整多跳路线。</div>'; return; }
     listEl.innerHTML = shown.map((r, idx) => {
       const lastNode = nodeMap.get(r.nodeIds.at(-1));
       const titleChain = r.nodeNames.join(' → ');
       const hopBrief = r.hops.map(h => h.rtt !== null ? num(h.rtt, 1) : '—').join(' + ');
-      const subParts = [`${r.hops.length} 段`, r.latencyLabel||'分段RTT之和（非端到端实测）', hopBrief + ' ms', r.businessVerified?'业务TCP已验证':'业务未完整验证 · 参考'];
+      const subParts = [`${r.hops.length} 段`, r.latencyLabel||'分段RTT之和（非端到端实测）', hopBrief + ' ms', r.networkVerified?'网络探测有效':'网络采样不完整 · 参考'];
       const totalStr = r.total !== null ? `${num(r.total, 1)}${r.missing ? '+' : ''} ms` : '—';
       const isSel = r.key === selectedRouteKey;
-      const fastestTag = (fastest && r.key === fastest.key) ? '<span class="rail-fastest">TCP分段和最小</span>' : '';
+      const fastestTag = (fastest && r.key === fastest.key) ? '<span class="rail-fastest">网络分段和最小</span>' : '';
       return `<div class="rail-item${isSel ? ' is-selected' : ''}" data-rail-route="${esc(r.key)}" data-state="${r.worstState}" role="button" tabindex="0">
         <div class="rail-row-top">
           <div class="rail-path">${lastNode ? flagSvgHtml(lastNode.flag, 15, 10) : ''}<span class="rail-path-txt">${esc(titleChain)}</span>${fastestTag}</div>
@@ -3665,7 +3665,7 @@
       if (!r) return closeDrawers();
       const lastN = nodeMap.get(r.nodeIds.at(-1));
       byId('detail-title').innerHTML = `${lastN ? flagSvgHtml(lastN.flag, 20, 13) + ' ' : ''}${esc(r.nodeNames.join(' → '))}`;
-      byId('detail-sub').textContent = `${r.latencyLabel||'分段RTT之和（非端到端实测）'} · ${r.businessVerified?'各段业务TCP已验证':'业务未完整验证，仅参考'} · 共 ${r.hops.length} 跳`;
+      byId('detail-sub').textContent = `${r.latencyLabel||'分段RTT之和（非端到端实测）'} · ${r.networkVerified?'各段网络探测有效':'网络采样不完整，仅参考'} · 共 ${r.hops.length} 跳`;
       const validCnt = r.hops.length - r.missing;
       const badCnt = r.hops.filter(h => h.state === 'bad' || h.state === 'warn').length;
       const rttTxt = r.total !== null ? num(r.total, 1) + (r.missing ? '+' : '') + ' ms' : '—';
@@ -3746,7 +3746,7 @@
       const multiRouteSec = nodeRoutes.some(r => r.hops.length > 1)
         ? (() => {
             const {items, extra} = renderRouteCardsHtml(nodeRoutes, node.id, 24);
-            return `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">经过此节点的完整路线 (${nodeRoutes.length} · 已验证TCP优先)</div><div class="ed-list">${items}</div>${extra}</div>`;
+            return `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">经过此节点的完整路线 (${nodeRoutes.length} · 有效网络探测优先)</div><div class="ed-list">${items}</div>${extra}</div>`;
           })()
         : '';
       body.innerHTML = trafficSection + multiRouteSec + renderRows(incoming, '入站链路') + renderRows(outgoing, '出站链路') +
@@ -3782,7 +3782,7 @@
     if (!currentEdge.probeKey) {
       const sm = Number(currentEdge.staticMs);
       const smHtml = Number.isFinite(sm) && sm > 0
-        ? `<dl class="kpi-grid"><div class="kpi-box"><dt>固定参考延迟（手动配置）</dt><dd style="color:var(--good-soft)">~${num(sm, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>仅作分段参考，不参与已验证业务TCP最快排序</small></div></dl>`
+        ? `<dl class="kpi-grid"><div class="kpi-box"><dt>固定参考延迟（手动配置）</dt><dd style="color:var(--good-soft)">~${num(sm, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>仅作分段参考，不参与有效网络探测最快排序</small></div></dl>`
         : '<div class="notice">此连线为纯展示静态连线，未绑定实时探测。点击右上角「编辑」可设置固定参考延迟以参与总路线计算。</div>';
       body.innerHTML = probeTabs + smHtml;
       return;
@@ -3852,7 +3852,7 @@
     const probes=(link?.probeKeys||[]).map(k=>serverMeta.probes.get(k)).filter(Boolean);
     const summary=edgeGroupMetrics({from:currentEdge.from,to:currentEdge.to,items:groupEdgesList});
     const origins={'native-rule':'原生转发规则','independent-tcp':'独立TCP探针','independent-icmp':'独立ICMP探针'};
-    const protocol=p=>p.source==='native-rule'?p.rules.map(r=>'#'+r.id+' '+(r.protocol==='both'?'TCP/UDP（仅TCP建连检测）':String(r.protocol).toUpperCase())+' 入口:'+r.sourcePort).join('；'):p.method==='ping'?'ICMP；业务端口未验证':(p.businessMatched?'TCP业务端口':'TCP业务关系未核实');
+    const protocol=p=>p.source==='native-rule'?p.rules.map(r=>'#'+r.id+' '+(r.protocol==='both'?'TCP/UDP（仅TCP建连检测）':String(r.protocol).toUpperCase())+' 入口:'+r.sourcePort).join('；'):p.method==='ping'?'ICMP；业务端口未验证':(p.businessMatched?'TCP业务端口匹配（可选参考）':'独立TCP网络探测（无需业务匹配）');
     const rows=probes.map(p=>{
       const st=getProbeStatus(p.key),m=p.measurement||{},t=m.totals||{},r=m.recent||{};
       const at=m.latestAt?new Date(m.latestAt*1000).toLocaleString('zh-CN',{hour12:false}):'无';
@@ -3861,7 +3861,7 @@
     const agent=id=>{const a=serverMeta.agents.find(x=>x.id===id);return a?(a.online===true?'在线':a.online===false?'离线':'未知'):'未知';};
     const tabs=probes.map(p=>`<button type="button" data-select-probe="${esc(p.key)}" aria-pressed="${p.key===activeSelection.probeKey}">${esc(origins[p.source]||p.source)} ${esc(p.port||'ICMP')}</button>`).join('');
     const traffic=resolveEdgeTraffic(groupEdgesList,from,to);
-    return `<div class="badge" data-state="${summary.state}">${esc(STATE_LABELS[summary.state])}</div><p class="notice">${esc(summary.reason)}。TCP成功只表示建连可达，不证明UDP或应用协议正常。</p><p class="meta-line">源Agent ${agent(currentEdge.from)} · 目标Agent ${agent(currentEdge.to)}</p><div class="probe-tabs">${tabs}</div><div class="native-table-wrap"><table class="native-observations"><thead><tr><th>探测来源</th><th>真实目标及业务协议</th><th>延迟和30分钟计数</th><th>状态和采样时间</th></tr></thead><tbody>${rows||'<tr><td colspan="4">仅展示或暂无已匹配探测；业务端口未验证</td></tr>'}</tbody></table></div><p class="meta-line">计数来源为已入库原生批次；稳定上报节流造成的稀疏不按丢包补齐。重复规则共享目标端口时，探测计数不重复累加。</p><div class="chart-card"><div class="chart-card-head">所选探测延迟走势 · ${esc(RANGES[range].label)}<span id="detail-chart-note"></span></div><div class="plot" id="detail-plot" tabindex="0"><canvas id="detail-canvas"></canvas><p class="plot-msg" id="detail-plot-msg">正在读取已隔离的采样…</p><div class="tooltip" id="detail-tooltip" hidden></div></div><div class="chart-stats"><div>均值<b id="stat-mean">—</b></div><div>最低<b id="stat-min">—</b></div><div>P95<b id="stat-p95">—</b></div><div>峰值<b id="stat-peak">—</b></div></div></div>`+(traffic?`<p class="meta-line">${traffic.reference?'参考流量（非本链路实测）':'独立链路流量'}来源：${esc(traffic.source)}。</p>`+renderTrafficCardHtml(traffic,activeSelection.trafficKey):'<p class="notice">独立链路流量暂无可准确归属的数据。</p>');
+    return `<div class="badge" data-state="${summary.state}">${esc(STATE_LABELS[summary.state])}</div><p class="notice">${esc(summary.reason)}。网络可达性按已配置探测判断；TCP成功仅表示该端口接受连接，ICMP成功表示回包。业务端口匹配仅供参考，不证明代理、UDP或应用协议可用。</p><p class="meta-line">源Agent ${agent(currentEdge.from)} · 目标Agent ${agent(currentEdge.to)}</p><div class="probe-tabs">${tabs}</div><div class="native-table-wrap"><table class="native-observations"><thead><tr><th>探测来源</th><th>真实目标及业务协议</th><th>延迟和30分钟计数</th><th>状态和采样时间</th></tr></thead><tbody>${rows||'<tr><td colspan="4">仅展示或暂无已匹配探测；业务端口未验证</td></tr>'}</tbody></table></div><p class="meta-line">计数来源为已入库原生批次；稳定上报节流造成的稀疏不按丢包补齐。重复规则共享目标端口时，探测计数不重复累加。</p><div class="chart-card"><div class="chart-card-head">所选探测延迟走势 · ${esc(RANGES[range].label)}<span id="detail-chart-note"></span></div><div class="plot" id="detail-plot" tabindex="0"><canvas id="detail-canvas"></canvas><p class="plot-msg" id="detail-plot-msg">正在读取已隔离的采样…</p><div class="tooltip" id="detail-tooltip" hidden></div></div><div class="chart-stats"><div>均值<b id="stat-mean">—</b></div><div>最低<b id="stat-min">—</b></div><div>P95<b id="stat-p95">—</b></div><div>峰值<b id="stat-peak">—</b></div></div></div>`+(traffic?`<p class="meta-line">${traffic.reference?'参考流量（非本链路实测）':'独立链路流量'}来源：${esc(traffic.source)}。</p>`+renderTrafficCardHtml(traffic,activeSelection.trafficKey):'<p class="notice">独立链路流量暂无可准确归属的数据。</p>');
   }
   function drawDetailChart() {
     const canvas = byId('detail-canvas'), plot = byId('detail-plot'), msg = byId('detail-plot-msg'), tip = byId('detail-tooltip');
@@ -4582,13 +4582,13 @@
         </div>
         <div class="ed-row">
           <div class="field"><label>被测地址（IP 或 域名:端口）</label><input name="host" id="bp-host" required value="${esc(ep?.host || (forwardxEmbed && draft?.targetNodeId ? probeMgr.agents.find(a => a.id === draft.targetNodeId)?.address : '') || '')}" placeholder="如 example.com:443 或 203.0.113.10"></div>
-          <div class="field"><label>TCP 端口</label><input name="port" id="bp-port" type="number" min="1" max="65535" value="${esc(ep?.port || '')}"${curMode === 'icmp' ? ' disabled' : ''} placeholder="真实业务端口"></div>
+          <div class="field"><label>TCP 端口</label><input name="port" id="bp-port" type="number" min="1" max="65535" value="${esc(ep?.port || 443)}"${curMode === 'icmp' ? ' disabled' : ''} placeholder="默认443，可修改；无需额外开放端口"></div>
         </div>
         <div class="ed-row">
           <div class="field"><label>自定义名称（用户 / 目标名）</label><input name="name" required value="${esc(ep?.name || draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
           <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ep?.flag || draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${curRole === 'user' ? ' selected' : ''}>用户</option><option value="entry"${curRole === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${curRole === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${curRole === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
         </div>
-        <div class="ed-row"><div class="field"><label>TCP间隔秒（默认30）</label><input type="number" name="tcpInterval" min="5" max="86400" value="${curMode==='icmp'?30:(ep?.interval||30)}"${curMode==='icmp'?' disabled':''}></div><div class="field"><label>ICMP间隔秒（默认60）</label><input type="number" name="icmpInterval" min="5" max="86400" value="${curMode==='icmp'?(ep?.interval||60):60}"${curMode==='tcp_only'?' disabled':''}></div></div><div class="notice">业务TCP默认30秒，辅助ICMP默认60秒。优先复用原生规则覆盖；配置变更创建替代serviceId并停用旧探针，保留历史。共享和关联自动化的探针只读。</div>
+        <div class="ed-row"><div class="field"><label>TCP间隔秒（默认30）</label><input type="number" name="tcpInterval" min="5" max="86400" value="${curMode==='icmp'?30:(ep?.interval||30)}"${curMode==='icmp'?' disabled':''}></div><div class="field"><label>ICMP间隔秒（默认60）</label><input type="number" name="icmpInterval" min="5" max="86400" value="${curMode==='icmp'?(ep?.interval||60):60}"${curMode==='tcp_only'?' disabled':''}></div></div><div class="notice">TCP默认30秒，辅助ICMP默认60秒。优先复用原生规则覆盖；配置变更创建替代serviceId并停用旧探针，保留历史。共享和关联自动化的探针只读。</div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="meta-line" style="font-size:.73rem">${esc(probeMgr.msg)}</span>
           <button type="submit" class="btn btn-primary btn-xs">${ep ? '保存修改' : '+ 添加并开始测试'}</button>
@@ -4630,7 +4630,7 @@
           </div>
           <div class="ed-row">
             <div class="field"><label>目标地址（IP / 域名）</label><input name="probeHost" required value="${esc(mp.host || '')}" placeholder="如 203.0.113.10"></div>
-            <div class="field"><label>TCP 端口</label><input name="probePort" id="ef-probe-port" type="number" min="1" max="65535" value="${esc(mp.port || '')}"${mpMode === 'icmp' ? ' disabled' : ''} placeholder="真实业务端口"></div>
+            <div class="field"><label>TCP 端口</label><input name="probePort" id="ef-probe-port" type="number" min="1" max="65535" value="${esc(mp.port || 443)}"${mpMode === 'icmp' ? ' disabled' : ''} placeholder="默认443，可修改；无需额外开放端口"></div>
           </div><div class="ed-row"><div class="field"><label>TCP间隔秒</label><input name="probeTcpInterval" type="number" min="5" max="86400" value="${mpMode==='icmp'?30:mp.interval||30}"></div><div class="field"><label>ICMP间隔秒</label><input name="probeIcmpInterval" type="number" min="5" max="86400" value="${mpMode==='icmp'?mp.interval||60:60}"></div></div>` : (!isStatic ? `<div class="meta-line" style="font-size:.71rem">当前探测键为服务器手工配置（非面板托管），如需前端切换 TCP/ICMP 请在「延迟探测」页新建托管探测。</div>` : '')}
           <div class="ed-row">
             <div class="field"><label>对应 ForwardX 探测键${isStatic ? '（展示连线留空）' : ''}</label><input name="probeKey" value="${esc(e.probeKey || '')}"${isStatic ? ' readonly placeholder="无探测数据"' : ' readonly'} style="opacity:.72"></div>
@@ -4682,7 +4682,7 @@
         <div class="ed-item">
           <div class="ed-item-main">
             <div class="ed-item-title">${esc(allNodes.find(n => n.id === e.from)?.name || e.from)} → ${esc(allNodes.find(n => n.id === e.to)?.name || e.to)} ${Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? `<span class="ed-tag">参考 ~${num(Number(e.staticMs), 1)} ms</span>` : '<span class="ed-tag">纯展示</span>'}</div>
-            <div class="ed-item-sub">${esc(e.ipMask || (Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '固定参考值，不参与已验证业务TCP最快排序' : '仅用于表达多跳落地层级'))}</div>
+            <div class="ed-item-sub">${esc(e.ipMask || (Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '固定参考值，不参与有效网络探测最快排序' : '仅用于表达多跳落地层级'))}</div>
           </div>
           <div style="display:flex;gap:5px;flex-shrink:0">
             <button type="button" class="btn btn-xs" data-edit-edge="${esc(e.id)}">编辑</button>
@@ -5545,7 +5545,7 @@
         if (!pathEdges.length) return;
         if (focusFilter?.nodeId && !nodeIds.includes(focusFilter.nodeId)) return;
         if (focusFilter?.edgeId && !pathEdges.some(e => e.id === focusFilter.edgeId)) return;
-        const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown',businessVerified:e.businessVerified===true,latencyKind:e.latencyKind||'未知'}));
+        const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown',networkVerified:e.networkVerified===true,latencyKind:e.latencyKind||'未知'}));
         const valid = hops.filter(h => h.rtt !== null).map(h => h.rtt);
         const missing = hops.length - valid.length;
         const total = valid.length ? valid.reduce((a, b) => a + b, 0) : null;
@@ -5565,7 +5565,7 @@
       }
     };
     starts.forEach(s => dfs(s, [s], [], new Set([s])));
-    return [...byKey.values()].sort((a, b) => (Number(b.businessVerified===true)-Number(a.businessVerified===true)) || (a.missing - b.missing) || ((a.total ?? 1e9) - (b.total ?? 1e9)) || (a.hops.length - b.hops.length));
+    return [...byKey.values()].sort((a, b) => (Number(b.networkVerified===true)-Number(a.networkVerified===true)) || (a.missing - b.missing) || ((a.total ?? 1e9) - (b.total ?? 1e9)) || (a.hops.length - b.hops.length));
   }
   function summarizeRoutesText(routes) {
     if (!routes.length) return '';
@@ -5592,7 +5592,7 @@
       const subLbl = r.missing ? `缺 ${r.missing} 段` : `${r.hops.length} 跳`;
       return `<div class="rtp-item"><div class="rtp-path-col"><div class="rtp-path"><span class="dot" data-state="${r.worstState}"></span>${chainHtml}</div><div class="rtp-hops">${hopText}</div></div><div class="rtp-total" data-state="${r.worstState}">${totalStr}<small>${subLbl}</small></div></div>`;
     }).join('');
-    const extra = routes.length > limit ? `<div class="rtp-more">已展示 ${limit} / ${routes.length} 条路径（已验证TCP优先），可点击上方入口或落地筛选芯片进一步聚焦。</div>` : '';
+    const extra = routes.length > limit ? `<div class="rtp-more">已展示 ${limit} / ${routes.length} 条路径（有效网络探测优先），可点击上方入口或落地筛选芯片进一步聚焦。</div>` : '';
     return {items, extra};
   }
 
@@ -5676,7 +5676,7 @@
       const showPanel = routes.length > 1 || (routes[0]?.hops.length > 1);
       if (showPanel) {
         const {items, extra} = renderRouteCardsHtml(routes, focusNodeId, 12);
-        rtp.innerHTML = `<div class="rtp-head"><strong>路径延迟明细 · ${esc(focusLabel)}</strong><span class="rtp-meta">共 ${routes.length} 条路径（已验证业务TCP优先，按分段RTT之和排序 · 单击节点可在右侧固定查看）</span></div><div class="rtp-grid">${items}</div>${extra}`;
+        rtp.innerHTML = `<div class="rtp-head"><strong>路径延迟明细 · ${esc(focusLabel)}</strong><span class="rtp-meta">共 ${routes.length} 条路径（有效网络探测优先，按分段RTT之和排序 · 单击节点可在右侧固定查看）</span></div><div class="rtp-grid">${items}</div>${extra}`;
         rtp.hidden = false;
       } else {
         rtp.hidden = true;
