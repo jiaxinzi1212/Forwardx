@@ -1,9 +1,11 @@
 import type { Express, Request, Response, NextFunction } from "express";
 import { createContext } from "./_core/context";
 import * as db from "./db";
+import { hostsRouter } from "./routers/hosts";
 import { buildTopology, hostOnline, type NodeAlias } from "../shared/fxNetworkMonitorModel";
 
 const LAYOUT_SETTING_KEY = "fxNetworkMonitorOriginalLayoutV1";
+const TOPO_PROBE_PREFIX = "[FX拓扑] ";
 const META_CACHE_MS = 5_000;
 const SERIES_CACHE_MS = 5_000;
 const DEFAULT_NODE_ALIASES: NodeAlias[] = [
@@ -287,6 +289,7 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
         online: hostOnline(host),
         lastSeen: unixSeconds(host.lastHeartbeat),
         hostId: number(host.id),
+        address: text(node?.address || host.ip, 253),
         readOnly: true,
       };
     });
@@ -314,6 +317,8 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
           enabled: true,
           serviceId: number(service.id),
           hostId,
+          targetNodeId: nodeIdByModelId.get(targetNode.id) || null,
+          topologyCreated: text(service.name).startsWith(TOPO_PROBE_PREFIX),
         });
       }
     }
@@ -369,10 +374,31 @@ async function buildMetaResponse() {
   const snapshot = await loadSnapshot();
   const saved = savedLayoutFromSetting(await db.getSetting(LAYOUT_SETTING_KEY));
   const mergedNodes = mergeSavedLayout(snapshot.nodes, {}, saved).nodes;
+  // A manually drawn probe is a monitoring link, never a forwarding rule.
+  // Keep native rule traffic bindings, and persist only links backed by a
+  // real ForwardX probe between the same two managed hosts.
+  const edges = snapshot.edges.map(edge => ({ ...edge }));
+  const validNodes = new Set(mergedNodes.map((node: any) => node.id));
+  const savedEdges = Array.isArray(saved.edges) ? saved.edges : [];
+  for (const probe of snapshot.probes) {
+    if (!probe.targetNodeId || probe.agent === probe.targetNodeId ||
+        !validNodes.has(probe.agent) || !validNodes.has(probe.targetNodeId)) continue;
+    const savedLink = savedEdges.find((edge: any) => edge.probeKey === probe.key &&
+      edge.from === probe.agent && edge.to === probe.targetNodeId);
+    if (!probe.topologyCreated && !savedLink) continue;
+    if (edges.some(edge => edge.probeKey === probe.key && edge.from === probe.agent && edge.to === probe.targetNodeId)) continue;
+    const emptyRule = edges.find(edge => !edge.probeKey && edge.from === probe.agent && edge.to === probe.targetNodeId);
+    if (emptyRule) {
+      emptyRule.probeKey = probe.key;
+    } else {
+      edges.push({ id: "probe-" + probe.key, from: probe.agent, to: probe.targetNodeId,
+        probeKey: probe.key, ipMask: probe.ipMask });
+    }
+  }
   const topology = {
     version: 2,
     nodes: mergedNodes,
-    edges: snapshot.edges,
+    edges,
     settings: { autoDiscover: true, ...(saved.settings && typeof saved.settings === "object" ? saved.settings : {}) },
   };
   return {
@@ -543,7 +569,13 @@ function layoutBody(req: Request) {
     return [result];
   });
   const settings = body.settings && typeof body.settings === "object" ? body.settings : {};
-  return { nodes, settings };
+  const edges = (Array.isArray(body.edges) ? body.edges : []).slice(0, 128).flatMap((edge: any) => {
+    const probeKey = text(edge?.probeKey, 64);
+    const from = text(edge?.from, 64), to = text(edge?.to, 64);
+    if (!/^fx-svc-\d+-h\d+$/.test(probeKey) || !/^host-\d+$/.test(from) || !/^host-\d+$/.test(to) || from === to) return [];
+    return [{ probeKey, from, to }];
+  });
+  return { nodes, edges, settings };
 }
 
 function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {
@@ -661,12 +693,78 @@ export function registerFxTopoCompatibilityRoutes(app: Express) {
     res.status(409).json({ ok: false, error: "不能从拓扑插件删除 ForwardX 主机。" });
   }));
 
-  // A native ForwardX probe can apply to multiple hosts and carry health
-  // automation. Never change or delete it from a per-host compatibility row.
+  // Create a single-host native probe through the same validated mutation
+  // used by ForwardX itself. Never edit/delete shared probes from this API.
   app.post("/api/probes", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
-    res.status(409).json({ ok: false, error: "请在 ForwardX 主机管理的原生探针页面新增或修改探针。" });
+    const ctx = await createContext({ req, res } as any);
+    if (!ctx.user || ctx.user.role !== "admin") {
+      res.status(ctx.user ? 403 : 401).json({ ok: false, error: "需要 ForwardX 管理员权限" });
+      return;
+    }
+    const origin = req.get("origin");
+    const fetchSite = req.get("sec-fetch-site");
+    let sameOrigin = false;
+    try { sameOrigin = Boolean(origin && new URL(origin).host === req.get("host")); } catch {}
+    if (!req.is("application/json") || (fetchSite ? fetchSite !== "same-origin" : !sameOrigin)) {
+      res.status(403).json({ ok: false, error: "仅允许从当前 ForwardX 页面添加探测" });
+      return;
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    if (/^fx-svc-/.test(text(body.key))) {
+      res.status(409).json({ ok: false, error: "已有探针的修改请使用 ForwardX 原生探针管理。" });
+      return;
+    }
+    const sourceId = number(text(body.agent).match(/^host-(\d+)$/)?.[1]);
+    const targetId = number(text(body.targetNodeId).match(/^host-(\d+)$/)?.[1]);
+    const hosts = await db.getHostOptions();
+    const source = hosts.find((host: any) => number(host.id) === sourceId);
+    const target = hosts.find((host: any) => number(host.id) === targetId);
+    const targetIp = text(body.host, 253);
+    const mode = text(body.mode);
+    const port = number(body.port);
+    if (!source || !target || sourceId === targetId ||
+        !hostAddressCandidates(target).includes(normalizeAddress(targetIp)) ||
+        !["icmp", "tcp_only"].includes(mode) ||
+        (mode === "tcp_only" && (!Number.isInteger(port) || port < 1 || port > 65535))) {
+      res.status(400).json({ ok: false, error: "请连接两台不同的 ForwardX 主机，使用目标主机真实地址，并选择仅 ICMP Ping 或仅 TCP（填写实际监听端口）。" });
+      return;
+    }
+    const method = mode === "icmp" ? "ping" : "tcping";
+    const existing = (await db.getHostProbeServices()).find((service: any) =>
+      serviceAppliesToHost(service, sourceId) && service.method === method &&
+      normalizeAddress(service.targetIp) === normalizeAddress(targetIp) &&
+      (method === "ping" || number(service.targetPort) === port));
+    const caller = hostsRouter.createCaller(ctx);
+    let serviceId: number;
+    try {
+      if (existing) serviceId = number(existing.id);
+      else {
+        const created = await caller.createProbeService({
+          name: TOPO_PROBE_PREFIX + text(target.name || targetIp, 96),
+          method, targetIp, targetPort: method === "ping" ? null : port,
+          hostScope: "specific", hostIds: [sourceId], intervalSeconds: 30,
+          isEnabled: true,
+        });
+        serviceId = number(created.id);
+      }
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error instanceof Error ? error.message : "ForwardX 原生探针创建失败" });
+      return;
+    }
+    if (!serviceId) {
+      res.status(500).json({ ok: false, error: "未取得 ForwardX 探针 ID" });
+      return;
+    }
+    snapshotCache = null;
+    seriesCache.clear();
+    res.json({ ok: true, probe: {
+      key: serviceKey(serviceId, sourceId), agent: "host-" + sourceId,
+      name: text(target.name || targetIp, 64), host: targetIp,
+      port: method === "ping" ? null : port, mode, enabled: true,
+      interval: existing ? number(existing.intervalSeconds, 30) : 30,
+      serviceId, hostId: sourceId, targetNodeId: "host-" + targetId,
+    } });
   }));
 
   app.delete("/api/probes/:key", asyncRoute(async (req, res) => {

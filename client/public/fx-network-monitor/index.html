@@ -4079,7 +4079,7 @@
   async function createBackendProbe(payload, uiMeta) {
     if (creatingProbe) return;
     creatingProbe = true;
-    probeMgr.msg = '正在下发探测配置并重载 Netdata…'; renderEditor();
+    probeMgr.msg = forwardxEmbed ? '正在创建 ForwardX 原生探针…' : '正在下发探测配置并重载 Netdata…'; renderEditor();
     try {
       const res = await fetch('/api/probes', {
         method:'POST',
@@ -4091,7 +4091,7 @@
       const p = data.probe || payload;
       const agentId = p.agent;
       const agMeta = probeMgr.agents.find(a => a.id === agentId) || serverMeta.agents.find(a => a.id === agentId);
-      const existingEdge = config.edges.find(e => e.probeKey === p.key);
+      const existingEdge = config.edges.find(e => e.probeKey === p.key) || (forwardxEmbed && uiMeta.targetNodeId ? config.edges.find(e => !e.probeKey && e.from === agentId && e.to === uiMeta.targetNodeId) : null);
       let agentNode = config.nodes.find(n => n.id === agentId)
         || (agMeta?.name ? config.nodes.find(n => n.name.toLowerCase() === agMeta.name.toLowerCase()) : null);
       if (!agentNode && !existingEdge) {
@@ -4131,6 +4131,7 @@
         });
       } else {
         existingEdge.ipMask = maskHost(p.host);
+        if (forwardxEmbed && !existingEdge.probeKey) existingEdge.probeKey = p.key;
       }
       serverMeta.probes.set(p.key, {key:p.key, agent:agentId, mode:p.mode || payload.mode, name:uiMeta.name, role:uiMeta.role, flag:uiMeta.flag, ipMask:maskHost(p.host)});
       discoveredKeys.add(p.key);
@@ -4306,7 +4307,7 @@
       const draft = ep ? null : probeMgr.draft;
       const agList = probeMgr.agents.length ? probeMgr.agents : allNodes.filter(n => n.role === 'entry');
       const curAg = ep?.agent || draft?.agent || '';
-      const curMode = ep?.mode || 'tcp_only';
+      const curMode = ep?.mode || (forwardxEmbed && draft?.targetNodeId ? 'icmp' : 'tcp_only');
       const curRole = ep?.role || draft?.role || 'user';
       const agOpts = agList.map(a => {
         const stTxt = a.type === 'agent' ? (a.online ? ' · 在线' : ' · 等待接入') : '';
@@ -4343,7 +4344,7 @@
           </select></div>
         </div>
         <div class="ed-row">
-          <div class="field"><label>被测地址（IP 或 域名:端口）</label><input name="host" id="bp-host" required value="${esc(ep?.host || '')}" placeholder="如 example.com:443 或 203.0.113.10"></div>
+          <div class="field"><label>被测地址（IP 或 域名:端口）</label><input name="host" id="bp-host" required value="${esc(ep?.host || (forwardxEmbed && draft?.targetNodeId ? probeMgr.agents.find(a => a.id === draft.targetNodeId)?.address : '') || '')}" placeholder="如 example.com:443 或 203.0.113.10"></div>
           <div class="field"><label>TCP 端口</label><input name="port" id="bp-port" type="number" min="1" max="65535" value="${esc(ep?.port || 443)}"${curMode === 'icmp' ? ' disabled' : ''} placeholder="443"></div>
         </div>
         <div class="ed-row">
@@ -4608,7 +4609,7 @@
       const key = isEdit ? probeMgr.editProbe.key : (slug.length >= 4 && !discoveredKeys.has(slug) ? slug : `${agent}-u${Date.now().toString(36).slice(-5)}`);
       const role = String(fd.get('role') || 'user'), flag = String(fd.get('flag') || 'CN');
       const targetNodeId = isEdit ? null : (probeMgr.draft?.targetNodeId || null);
-      createBackendProbe({key, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag}, {name, flag, role, targetNodeId, isEdit});
+      createBackendProbe({key, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag, targetNodeId}, {name, flag, role, targetNodeId, isEdit});
     };
     host.querySelectorAll('[data-ask-del-probe]').forEach(btn => btn.onclick = () => {
       probeMgr.confirmDel = btn.dataset.askDelProbe; renderEditor();
