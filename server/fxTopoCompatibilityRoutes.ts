@@ -2,7 +2,6 @@ import type { Express, Request, Response, NextFunction } from "express";
 import { createContext } from "./_core/context";
 import * as db from "./db";
 import { buildTopology, hostOnline, type NodeAlias } from "../shared/fxNetworkMonitorModel";
-import { normalizeHostProbeMethod } from "../shared/urlProbe";
 
 const LAYOUT_SETTING_KEY = "fxNetworkMonitorOriginalLayoutV1";
 const META_CACHE_MS = 5_000;
@@ -515,9 +514,9 @@ async function buildTrafficJson2(snapshot: ProbeSnapshot, afterSeconds: number) 
     }
     const index = indexes.get(`${number(row.ruleId)}:${number(row.hostId)}`);
     if (!index) continue;
-    // Netdata Topo Ping's parseTrafficJson converts bytes/sec to Kbps with * 8 / 1000.
-    values[index.inIndex] = Math.max(0, number(row.bytesIn)) / bucketSeconds;
-    values[index.outIndex] = Math.max(0, number(row.bytesOut)) / bucketSeconds;
+    // The upstream frontend consumes Kbps directly (decimal kilobits/sec).
+    values[index.inIndex] = Math.max(0, number(row.bytesIn)) * 8 / (bucketSeconds * 1000);
+    values[index.outIndex] = Math.max(0, number(row.bytesOut)) * 8 / (bucketSeconds * 1000);
   }
   const data = Array.from(timeMap.values()).sort((a, b) => number(a[0]) - number(b[0]));
   const nodeMap: Record<string, string> = {};
@@ -662,80 +661,18 @@ export function registerFxTopoCompatibilityRoutes(app: Express) {
     res.status(409).json({ ok: false, error: "不能从拓扑插件删除 ForwardX 主机。" });
   }));
 
+  // A native ForwardX probe can apply to multiple hosts and carry health
+  // automation. Never change or delete it from a per-host compatibility row.
   app.post("/api/probes", asyncRoute(async (req, res) => {
     noStore(res);
-    const user = await requirePanelAdmin(req, res);
-    if (!user) return;
-    const body = req.body && typeof req.body === "object" ? req.body : {};
-    const agent = text(body.agent, 64);
-    const hostId = number(agent.match(/^host-(\d+)$/)?.[1] || body.hostId);
-    const targetIp = text(body.host || body.targetIp, 255);
-    const port = number(body.port || body.targetPort);
-    const mode = text(body.mode || "tcp_only").toLowerCase();
-    const method = normalizeHostProbeMethod(mode === "icmp" ? "ping" : "tcping");
-    if (!hostId || !targetIp || (method === "tcping" && (!Number.isInteger(port) || port < 1 || port > 65535))) {
-      res.status(400).json({ ok: false, error: "探测主机、目标地址或端口无效" });
-      return;
-    }
-    const snapshot = await loadSnapshot();
-    if (!snapshot.hostById.has(hostId)) {
-      res.status(404).json({ ok: false, error: "ForwardX 主机不存在" });
-      return;
-    }
-    const input = {
-      name: text(body.name || targetIp, 64),
-      method,
-      targetIp,
-      targetPort: method === "tcping" ? port : null,
-      hostScope: "specific" as const,
-      hostIds: [hostId],
-      excludeHostIds: [],
-      intervalSeconds: Math.max(5, Math.min(3600, number(body.interval || body.intervalSeconds, 30))),
-      isEnabled: true,
-      userId: number(user.id),
-    };
-    const existing = text(body.key, 96).match(/^fx-svc-(\d+)-h(\d+)$/);
-    let serviceId: number;
-    if (existing && Number(existing[2]) === hostId) {
-      serviceId = Number(existing[1]);
-      const { userId: _userId, ...updateInput } = input;
-      await db.updateHostProbeService(serviceId, updateInput);
-    } else {
-      serviceId = number(await db.createHostProbeService(input));
-    }
-    snapshotCache = null;
-    seriesCache.clear();
-    const probe = {
-      key: serviceKey(serviceId, hostId),
-      agent,
-      name: input.name,
-      flag: "OTHER",
-      role: "exit",
-      host: targetIp,
-      ipMask: maskAddress(targetIp),
-      port: input.targetPort || 0,
-      mode: method === "ping" ? "icmp" : "tcp_only",
-      interval: input.intervalSeconds,
-      enabled: true,
-      serviceId,
-      hostId,
-    };
-    res.json({ ok: true, probe });
+    if (!await requirePanelAdmin(req, res)) return;
+    res.status(409).json({ ok: false, error: "请在 ForwardX 主机管理的原生探针页面新增或修改探针。" });
   }));
 
   app.delete("/api/probes/:key", asyncRoute(async (req, res) => {
     noStore(res);
     if (!await requirePanelAdmin(req, res)) return;
-    const key = text(req.params.key, 96);
-    const match = key.match(/^fx-svc-(\d+)-h(\d+)$/);
-    if (!match) {
-      res.status(409).json({ ok: false, error: "该探测不是 ForwardX 原生探针，不能在此删除。" });
-      return;
-    }
-    await db.deleteHostProbeService(Number(match[1]));
-    snapshotCache = null;
-    seriesCache.clear();
-    res.json({ ok: true, removedProbes: [key] });
+    res.status(409).json({ ok: false, error: "请在 ForwardX 原生探针页面删除探针，避免影响其他关联主机。" });
   }));
 
   app.get("/api/v3/data", asyncRoute(async (req, res) => {
