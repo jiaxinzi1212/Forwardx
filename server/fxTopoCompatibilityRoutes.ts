@@ -6,7 +6,8 @@ import { buildTopology, hostOnline, type NodeAlias } from "../shared/fxNetworkMo
 import { address, exclusiveTopologyService, linkHealth, nativeRuleMeasurements, runtimeRuleProbes, seconds, serviceApplies, serviceFingerprint, serviceMeasurement, ruleTraffic, validProbeObservation } from "./fxMonitorNativeModel";
 import { readFxMonitorRows } from "./repositories/fxMonitorRepository";
 import { hostNetworkSpeed } from "../shared/hostNetworkSpeed";
-import { manageFxProbe, disableFxProbe, FxProbeError } from "./fxMonitorProbeManagement";
+import { manageFxProbe, disableFxProbe, batchFxProbes, FxProbeError } from "./fxMonitorProbeManagement";
+import { trafficBinding, trafficSources } from "./fxMonitorTrafficBindings";
 
 const LAYOUT_SETTING_KEY = "fxNetworkMonitorOriginalLayoutV1";
 const TOPO_PROBE_PREFIX = "[FX拓扑] ";
@@ -320,7 +321,7 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
         && number(r.id) === number(edge.ruleId) && text(r.protocol) === text(concrete?.protocol)
         && number(r.targetPort) === number(edge.targetPort) && address(r.targetIp) === address(concrete?.targetIp));
       const native = nativeProbes.find(p => p.rules.some((r: any) => children.some((c: any) => number(c.id) === r.id)));
-      const trafficKeys = children.map((r: any) => `rule_${number(r.id)}@${text(sourceNode?.name)}`);
+      const trafficKeys = children.map((r: any) => `rule_${number(r.id)}@host-${sourceHostId}`);
       return {
         id: safeId(`rule:${number(concrete?.forwardGroupRuleId || edge.ruleId)}:host:${sourceHostId}:hop:0`),
         from: sourceId,
@@ -422,7 +423,7 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
       nativeProbes,
       ruleTraffic: runtimeRules.flatMap((r: any) => {
         const traffic = ruleTraffic(trafficRows, number(r.id), number(r.hostId), nowSeconds);
-        return traffic ? [{ ...traffic, key: `rule_${number(r.id)}@${hostNameById.get(number(r.hostId))}` }] : [];
+        return traffic ? [{ ...traffic, key: `rule_${number(r.id)}@host-${number(r.hostId)}` }] : [];
       }),
       hostTraffic: hosts.map((h: any) => {
         const metric = hostMetrics.find((m: any) => number(m.hostId) === number(h.id));
@@ -501,6 +502,12 @@ export async function buildMetaResponse(userId = 0) {
         isHidden(edge) || edges.some(e => e.id === edge.id)) continue;
     edges.push({ id: edge.id, from: edge.from, to: edge.to, ipMask: "仅拓扑展示" });
   }
+  const sources = trafficSources(snapshot);
+  for (const edge of edges) {
+    const previous = savedEdges.find((s: any) => s.from === edge.from && s.to === edge.to &&
+      (s.id === edge.id || (s.probeKey && s.probeKey === edge.probeKey)));
+    Object.assign(edge, trafficBinding(edge, previous, sources, [...snapshot.edges,...edges], snapshot.probes) || {});
+  }
   const topology = {
     version: 2,
     nodes: mergedNodes,
@@ -524,8 +531,9 @@ export async function buildMetaResponse(userId = 0) {
       && exclusiveTopologyService(s, userId, number(p.hostId))), measurement: withoutRows(p.measurement),
       ruleMeasurements: p.ruleMeasurements?.map(withoutRows) })),
     topology,
-    native: { version: "0.5.0", generatedAt: Math.floor(Date.now() / 1000), links,
-      ruleTraffic: snapshot.ruleTraffic, hostTraffic: snapshot.hostTraffic,
+    native: { version: "0.5.1", generatedAt: Math.floor(Date.now() / 1000), links,
+      ruleTraffic: snapshot.ruleTraffic, hostTraffic: snapshot.hostTraffic, trafficSources: sources,
+      trafficGraph: snapshot.edges.map(e=>({from:e.from,to:e.to})),
       coverage: { runtimeRules: snapshot.nativeProbes.reduce((sum,p) => sum + p.ruleIds.length, 0), endpoints: snapshot.nativeProbes.length,
         ruleEdges: snapshot.edges.length, boundNativeEdges: snapshot.edges.filter(e => String(e.probeKey || "").startsWith("fx-rule-")).length } },
   };
@@ -645,7 +653,7 @@ async function buildTrafficJson2(snapshot: ProbeSnapshot, afterSeconds: number) 
   };
 }
 
-function layoutBody(req: Request) {
+function layoutBody(req: Request, snapshot: ProbeSnapshot) {
   const body = req.body && typeof req.body === "object" ? req.body : {};
   const rawNodes = Array.isArray(body.nodes) ? body.nodes : [];
   const nodes = rawNodes.slice(0, 256).flatMap((node: any) => {
@@ -665,17 +673,26 @@ function layoutBody(req: Request) {
     const probeKey = text(edge?.probeKey, 64);
     const from = text(edge?.from, 64), to = text(edge?.to, 64);
     if (from === to) return [];
-    if (/^fx-svc-\d+-h\d+$/.test(probeKey) && /^host-\d+$/.test(from) && /^host-\d+$/.test(to)) return [{ probeKey, from, to }];
     const id = text(edge?.id, 64);
+    const known = snapshot.edges.find(e => e.id === id && e.from === from && e.to === to);
+    const probe = snapshot.probes.find(p => p.key === probeKey && p.agent === from && p.targetNodeId === to);
+    if (known || probe) return [{id: known?.id || (id.match(/^[A-Za-z0-9._-]{1,64}$/) ? id : "probe-" + probeKey), from, to,
+      ...(known || {}), ...(probe ? {probeKey} : {}), __binding: edge}];
     if (!probeKey && /^e-[a-z0-9-]+$/i.test(id) &&
         /^(?:host-\d+|n-[a-z0-9-]+)$/i.test(from) &&
         /^(?:host-\d+|n-[a-z0-9-]+)$/i.test(to) &&
-        (from.startsWith("n-") || to.startsWith("n-"))) return [{ id, from, to }];
+        (from.startsWith("n-") || to.startsWith("n-"))) return [{ id, from, to, __binding: edge }];
     return [];
   });
   const hiddenProbes = Array.isArray(body.hiddenProbes) ? Array.from(new Set(body.hiddenProbes.slice(0, 512).map((key: unknown) => text(key, 64)).filter((key: string) => /^[A-Za-z0-9._-]+$/.test(key)))) : [];
   const hiddenPairs = Array.isArray(body.hiddenPairs) ? Array.from(new Set(body.hiddenPairs.slice(0, 512).map((pair: unknown) => text(pair, 130)).filter((pair: string) => /^[A-Za-z0-9._-]{1,64}->[A-Za-z0-9._-]{1,64}$/.test(pair)))) : [];
-  return { nodes, edges, settings, hiddenProbes, hiddenPairs };
+  const sources = trafficSources(snapshot);
+  const savedEdges = edges.map((edge: any) => {
+    const binding = trafficBinding(edge, edge.__binding, sources, [...snapshot.edges, ...edges], snapshot.probes);
+    if (edge.__binding?.trafficKey && !binding) throw new FxProbeError(400, "流量绑定无效：请选择本链路规则、上游关联规则或源主机整机参考");
+    return {id: edge.id, from: edge.from, to: edge.to, ...(edge.probeKey ? {probeKey: edge.probeKey} : {}), ...(binding || {})};
+  });
+  return { nodes, edges: savedEdges, settings, hiddenProbes, hiddenPairs };
 }
 
 function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {
@@ -741,7 +758,9 @@ export function registerFxTopoCompatibilityRoutes(app: Express, resolveContext =
   app.post("/api/probes/topology", asyncRoute(async (req, res) => {
     noStore(res);
     if (!await requirePanelAdmin(req, res, resolveContext)) return;
-    const layout = layoutBody(req);
+    let layout;
+    try { layout = layoutBody(req, await loadSnapshot()); }
+    catch(error) {res.status(400).json({ok:false,error:error instanceof Error?error.message:"布局验证失败"});return;}
     const serialized = JSON.stringify(layout);
     if (Buffer.byteLength(serialized, "utf8") > 256 * 1024) {
       res.status(413).json({ ok: false, error: "拓扑布局配置过大" });
@@ -801,6 +820,18 @@ export function registerFxTopoCompatibilityRoutes(app: Express, resolveContext =
     let same=false;try {same=!!origin && new URL(origin).origin===`${req.protocol}://${req.get("host")}`;}catch{}
     return !!req.is("application/json") && (site ? site==="same-origin" : same);
   };
+  app.post("/api/probes/batch", asyncRoute(async(req,res)=>{
+    noStore(res);
+    const ctx=await resolveContext({req,res} as any);
+    if(!ctx.user || ctx.user.role!=="admin") {res.status(ctx.user?403:401).json({ok:false,error:"需要ForwardX管理员权限"});return;}
+    if(!sameOriginWrite(req)) {res.status(403).json({ok:false,error:"仅允许当前ForwardX页面管理探针"});return;}
+    try {
+      const snapshot=await loadSnapshot();
+      const result=await batchFxProbes(ctx,req.body||{},snapshot.probes,(host,target)=>hostAddressCandidates(host).includes(address(target))
+        || DEFAULT_NODE_ALIASES.some(a=>a.addresses.map(address).includes(address(target)) && address(a.hostName)===address(host.name)));
+      snapshotCache=null;seriesCache.clear();res.status(result.ok?200:207).json(result);
+    } catch(error) {res.status(error instanceof FxProbeError?error.status:400).json({ok:false,error:error instanceof Error?error.message:"批量探针操作失败"});}
+  }));
   app.post("/api/probes", asyncRoute(async(req,res)=>{
     noStore(res);
     const ctx=await resolveContext({req,res} as any);

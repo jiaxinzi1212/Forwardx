@@ -943,6 +943,14 @@
   .native-observations small {display:block;color:var(--muted);margin-top:4px;}
   .native-table-wrap {overflow:auto;}
 </style>
+<style>
+@media(min-width:769px){#detail-drawer{width:min(1120px,78vw)}}
+.native-table-wrap{overflow-x:auto}.native-observations{min-width:880px}
+.native-observations code,.drawer-sub code,.ed-item-sub code{white-space:nowrap;overflow-wrap:normal;word-break:normal}
+.drawer-sub{overflow-x:auto}.ed-item-main{min-width:0}.ed-item-sub{overflow-x:auto}
+#traffic-scope-note{font-size:.72rem;color:var(--dim);line-height:1.5;padding:4px 12px}
+.probe-batch-filters{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+</style>
 </head>
 <body>
 <div class="app" data-mview="topo">
@@ -1029,6 +1037,7 @@
       <dd class="kpi-row" style="align-items:baseline;gap:6px"><span class="kpi-val" id="kpi-val-5">—</span><span class="kpi-sub" id="kpi-sub-5"></span></dd>
     </div>
   </dl>
+  <p id="traffic-scope-note" role="status" aria-live="polite">原生流量加载中…</p>
   </div>
   <div class="page-block" data-block="status">
   <div class="status-bar">
@@ -1088,7 +1097,7 @@
       <button type="button" class="btn btn-ghost btn-xs" id="rail-clear-sel" hidden>恢复全局</button>
     </div>
     <div class="rail-isp-bar" id="rail-isp-bar" hidden></div>
-    <div class="rail-list" id="rail-list"><div class="notice" style="margin:6px">正在计算端到端路线…</div></div>
+    <div class="rail-list" id="rail-list"><div class="notice" style="margin:6px">正在汇总各段探测路线…</div></div>
   </aside>
   </div>
   <div class="route-trace-panel" id="route-trace-panel" hidden></div>
@@ -1183,7 +1192,7 @@
     </div>
   </form>
 </div>
-<script src="/fx-network-monitor/native-state.js?v=0.5.0"></script>
+<script src="/fx-network-monitor/native-state.js?v=0.5.1"></script>
 <script>
 (() => {
   'use strict';
@@ -1323,7 +1332,7 @@
     {id:'telemetry', name:'顶部遥测指标栏', desc:'在线探针、出入站速率、异常数与累计总流量'},
     {id:'status', name:'链路状态汇总条', desc:'正常/告警/异常统计胶囊与刷新时间'},
     {id:'filter', name:'视图快捷筛选条', desc:'按入口或落地节点快速聚焦子拓扑'},
-    {id:'workspace', name:'拓扑画布（整体）', desc:'拓扑网络画布与右侧端到端路线栏'},
+    {id:'workspace', name:'拓扑画布（整体）', desc:'拓扑网络画布与右侧分段探测路线栏'},
     {id:'list', name:'活跃探测明细', desc:'每条链路的实时延迟、失败率与丢包卡片'},
     {id:'footer', name:'底部规则说明', desc:'采样机制、基线告警规则与时区说明'}
   ];
@@ -1419,7 +1428,8 @@
       if (pk && SAFE_ID_RE.test(pk)) item.probeKey = pk;
       const im = cleanText(e.ipMask, 80); if (im) item.ipMask = im;
       const th = cleanText(e.trafficHost, 64); if (th) item.trafficHost = th;
-      const tk = cleanText(e.trafficKey, 96); if (tk) item.trafficKey = tk;
+      const tk = cleanText(e.trafficKey, 160); if (tk) item.trafficKey = tk;
+      if (['link','upstream-reference','host-reference'].includes(e.trafficScope)) item.trafficScope=e.trafficScope;
       if (Array.isArray(e.trafficKeys)) item.trafficKeys = e.trafficKeys.slice(0,64).map(k=>cleanText(k,96));
       if (Array.isArray(e.businessRules)) item.businessRules = e.businessRules;
       const wm = Number(e.warnMs); if (Number.isFinite(wm) && wm > 0 && wm <= 60000) item.warnMs = Math.round(wm * 10) / 10;
@@ -1540,7 +1550,7 @@
   }
   const missingStreak = new Map();
   let discoveredHostMap = new Map();
-  const serverMeta = {agents: [], probes: new Map(), native: null};
+  const serverMeta = {agents: [], probes: new Map(), native: null, status:'loading'};
   let lastMetaFetch = 0, metaInFlight = false;
   let adminUnlocked = standalone || forwardxEmbed, pendingAdminAction = null;
   const isAdminUnlocked = () => Boolean(adminUnlocked || standalone || forwardxEmbed);
@@ -1625,8 +1635,8 @@
     const generation = topologyEditGeneration;
     try {
       const res = await fetch('/api/probes/meta', {cache:'no-store'});
-      if (!res.ok) return;
-      const data = await res.json(); lastMetaFetch = Date.now();
+      if (!res.ok) throw new Error('HTTP '+res.status);
+      const data = await res.json(); lastMetaFetch = Date.now(); serverMeta.status='ready';
       if (data.native) { serverMeta.native = {...data.native, receivedAt:Date.now()}; applyNativeHostTraffic(); }
       const prevSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
       if (Array.isArray(data.agents)) {
@@ -1663,7 +1673,7 @@
       }
       const nextSig = [...serverMeta.probes.values()].map(p => `${p.key}:${p.agent}:${p.name}`).sort().join('|');
       if (topoChanged || nextSig !== prevSig || discoveredKeys.size) { syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(topoChanged || nextSig !== prevSig); }
-    } catch {} finally { metaInFlight = false; }
+    } catch { serverMeta.status='error';} finally { metaInFlight = false; }
   }
 
   function inferEntryFromHost(hostTag) {
@@ -1974,7 +1984,7 @@
     return (bytes / 1099511627776).toFixed(2) + ' TB';
   }
 
-  const trafficState = { live: new Map(), byHost: new Map(), history: new Map(), vol24h: new Map(), volByHost: new Map(), volAll: new Map(), volAllByHost: new Map(), sinceTs: 0, range: 0, available: false, next24h: 0, req24h: null };
+  const trafficState = { live: new Map(), byHost: new Map(), history: new Map(), historyStatus:'idle', historyUpdatedAt:0, vol24h: new Map(), volByHost: new Map(), volAll: new Map(), volAllByHost: new Map(), sinceTs: 0, range: 0, available: false, next24h: 0, req24h: null };
 
   function matchNodeHostName(node) {
     if (!node || node.trafficHost === '__none__') return null;
@@ -2020,6 +2030,7 @@
   function applyNativeHostTraffic() {
     if (!forwardxEmbed || !serverMeta.native) return;
     trafficState.byHost.clear();
+    for(const key of trafficState.live.keys())if(key.startsWith('HOST@'))trafficState.live.delete(key);
     for (const h of serverMeta.native.hostTraffic || []) {
       if (!Number.isFinite(h.inKbps) || !Number.isFinite(h.outKbps) || FXMonitorNative.age(serverMeta.native,h.latestAt,Date.now())>90) continue;
       const host='agent:host-'+h.hostId, id='HOST@'+h.hostId;
@@ -2042,7 +2053,7 @@
       const isAg = rawT.startsWith('agent_'), isLk = rawT.startsWith('link_');
       const tunnel = isAg ? rawT.slice(6) : isLk ? rawT.slice(5) : rawT;
       const host = isAg ? ('agent:' + tunnel) : isLk ? ('link:' + tunnel) : (nodesMap[guid] || guid);
-      const id = `${tunnel}@${host}`;
+      const id = forwardxEmbed && /^rule_\d+$/.test(tunnel) && /^\d+$/.test(guid) ? `${tunnel}@host-${guid}` : `${tunnel}@${host}`;
       if (!pairs.has(id)) pairs.set(id, {id, tunnel, host, guid, inCol:-1, outCol:-1});
       pairs.get(id)[dir === 'in' ? 'inCol' : 'outCol'] = idx;
     });
@@ -2131,19 +2142,22 @@
 
   async function fetchTrafficHistory(selected, signal) {
     if (standalone || demoMode) return;
+    trafficState.historyStatus='loading';
+    if(trafficState.range!==selected)trafficState.history.clear();
     try {
       const params = new URLSearchParams({
         contexts:'tunnel.traffic', after:String(-selected * 60), points:String(RANGES[selected].points),
         group_by:'instance,dimension', time_group:'avg', tier:'0', options:'minify'
       });
       const res = await fetch('/api/v3/data?' + params, {signal, headers:trafficAuthHeaders(), cache:'no-store'});
-      if (!res.ok) return;
+      if (!res.ok) throw new Error('HTTP '+res.status);
       const parsed = parseTrafficJson(await res.json());
-      if (!parsed || !parsed.size) return;
-      trafficState.available = true;
+      if (!parsed) throw new Error('流量数据格式无效');
+      trafficState.available = parsed.size>0;
       trafficState.history = parsed;
+      trafficState.historyStatus='ready';trafficState.historyUpdatedAt=Date.now();
       trafficState.range = selected;
-    } catch {}
+    } catch(error) {if(error?.name!=='AbortError')trafficState.historyStatus='error';}
   }
 
   async function fetchTraffic24h(force = false) {
@@ -2189,6 +2203,17 @@
     return serverMeta.agents.some(a => a.id === node.id && a.type === 'agent');
   }
 
+  function trafficBindingField(edge) {
+    if(!forwardxEmbed) return '';
+    const options=serverMeta.native?FXMonitorNative.bindingOptions(edge,serverMeta.native,getActiveGraph().edges,[...serverMeta.probes.values()]):[];
+    return `<div class="field"><label>流量绑定（参考流量会明确标注）</label><select name="trafficKey"><option value="">自动匹配本链路；无实测则暂无数据</option>${options.map(o=>`<option value="${esc(o.key)}"${edge.trafficKey===o.key?' selected':''}>${o.scope==='link'?'本链路实测':o.scope==='host-reference'?'整机参考（非本链路）':'上游参考（非本链路）'} · ${esc(o.label)}</option>`).join('')}</select></div>`;
+  }
+  function applyTrafficBinding(edge,key) {
+    if(!forwardxEmbed){if(key)edge.trafficKey=key;else delete edge.trafficKey;return;}
+    const source=serverMeta.native && FXMonitorNative.bindingOptions(edge,serverMeta.native,getActiveGraph().edges,[...serverMeta.probes.values()]).find(s=>s.key===key);
+    delete edge.trafficKey;delete edge.trafficScope;
+    if(source){edge.trafficKey=source.key;edge.trafficScope=source.scope;}
+  }
   function resolveEdgeTraffic(edgeOrList, fromNode, toNode) {
     if (forwardxEmbed) return serverMeta.native ? FXMonitorNative.edgeTraffic(Array.isArray(edgeOrList)?edgeOrList:[edgeOrList], serverMeta.native, Date.now()) : null;
     const devUser = isDeviceUser(fromNode);
@@ -2218,6 +2243,11 @@
 
   function getTrafficSeries(trafficKey) {
     if (!trafficKey) return [];
+    if(forwardxEmbed && trafficKey.startsWith('SUM@')) {
+      const keys=[...new Set(trafficKey.slice(4).split('|'))],series=keys.map(k=>getTrafficSeries(k));
+      const times=series.length?series[0].map(p=>p.time).filter(t=>series.every(s=>s.some(p=>p.time===t && p.valid!==false))):[];
+      return times.map(time=>({time,inV:series.reduce((n,s)=>n+s.find(p=>p.time===time).inV,0),outV:series.reduce((n,s)=>n+s.find(p=>p.time===time).outV,0),valid:true}));
+    }
     if (trafficKey.startsWith('ALL@')) {
       const host = trafficKey.slice(4);
       const byTime = new Map();
@@ -2231,11 +2261,12 @@
       }
       return [...byTime.values()].sort((a, b) => a.time - b.time);
     }
-    return trafficState.history.get(trafficKey)?.series || [];
+    const series=trafficState.history.get(trafficKey)?.series || [];
+    return forwardxEmbed?series.filter(p=>p.valid===true):series;
   }
 
   function getTrafficLiveStats(trafficKey) {
-    if (forwardxEmbed && serverMeta.native && trafficKey?.startsWith('rule_')) { const r=serverMeta.native.ruleTraffic.find(x=>x.key===trafficKey && FXMonitorNative.age(serverMeta.native,x.latestAt,Date.now())<=90);return r?{...r,label:'规则 #'+r.ruleId,totalKbps:r.inKbps+r.outKbps}:null; }
+    if (forwardxEmbed) return serverMeta.native ? FXMonitorNative.trafficReading(trafficKey,serverMeta.native,Date.now()) : null;
     if (!trafficKey) return null;
     if (trafficKey.startsWith('ALL@')) {
       const h = trafficState.byHost.get(trafficKey.slice(4));
@@ -2836,7 +2867,7 @@
     };
     const computeEdgeFlow = (m, edgeTraffic, isUserEdge) => {
       const dotCol = m.state === 'bad' ? pal.arrBad : m.state === 'warn' ? pal.arrWarn : pal.flowGood;
-      if (isUserEdge) return {active: false, dotCol, inSpec: null, outSpec: null};
+      if (isUserEdge || (forwardxEmbed && (!edgeTraffic || edgeTraffic.reference || edgeTraffic.fresh===false))) return {active: false, dotCol, inSpec: null, outSpec: null};
       if (trafficState.available && edgeTraffic) {
         const inSpec = flowRateSpec(edgeTraffic.inKbps || 0);
         const outSpec = flowRateSpec(edgeTraffic.outKbps || 0);
@@ -2884,8 +2915,8 @@
         const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
         const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
         const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
-        const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
-        const vTrafficText = edgeTraffic ? shortRate(edgeTraffic.totalKbps) : '';
+        const trafficSuffix = edgeTraffic ? ` · ${edgeTraffic.reference?'参考 ':''}${edgeTraffic.fresh===false?'过期/暂无数据':formatRate(edgeTraffic.totalKbps)}` : '';
+        const vTrafficText = edgeTraffic ? (edgeTraffic.reference?'参考 ':'')+(edgeTraffic.fresh===false?'暂无数据':shortRate(edgeTraffic.totalKbps)) : '';
         const fromName = nodeMap.get(g.from)?.name || g.from, toName = nodeMap.get(g.to)?.name || g.to;
         const routePrefix = (showRouteTag && !layout.vertical) ? `${toName.slice(0, 8)} · ` : '';
         const fullText = routePrefix + m.rttText + multiSuffix + trafficSuffix;
@@ -3041,8 +3072,8 @@
       const labelColor = m.stale ? pal.pillMuted : m.state === 'bad' ? pal.pillBad : m.state === 'warn' ? pal.pillWarn : m.state === 'good' ? pal.pillGood : pal.pillMuted;
       const multiSuffix = m.count > 1 ? ` ×${m.count}` : '';
       const edgeTraffic = resolveEdgeTraffic(g.items, nodeMap.get(g.from), nodeMap.get(g.to));
-      const trafficSuffix = edgeTraffic ? ` · ${formatRate(edgeTraffic.totalKbps)}` : '';
-      const vTrafficText = edgeTraffic ? shortRate(edgeTraffic.totalKbps) : '';
+      const trafficSuffix = edgeTraffic ? ` · ${edgeTraffic.reference?'参考 ':''}${edgeTraffic.fresh===false?'过期/暂无数据':formatRate(edgeTraffic.totalKbps)}` : '';
+      const vTrafficText = edgeTraffic ? (edgeTraffic.reference?'参考 ':'')+(edgeTraffic.fresh===false?'暂无数据':shortRate(edgeTraffic.totalKbps)) : '';
       const fromName = nodeMap.get(g.from)?.name || g.from;
       const toName = nodeMap.get(g.to)?.name || g.to;
       const routePrefix = (showRouteTag && !layout.vertical) ? `${toName.slice(0, 8)} · ` : '';
@@ -3192,6 +3223,7 @@
   let selectedRouteKey = null, railIspFilter = 'ALL', cachedAllRoutes = [];
 
   function computeGlobalTraffic(nodes) {
+    if(forwardxEmbed) return serverMeta.native?FXMonitorNative.globalTraffic(nodes,serverMeta.native,Date.now()):null;
     if (!trafficState.byHost.size) return null;
     const pickHosts = role => [...new Set(nodes.filter(n => n.role === role).map(n => matchNodeHostName(n)).filter(h => h && trafficState.byHost.has(h)))];
     let hosts = pickHosts('entry');
@@ -3238,12 +3270,14 @@
   function renderTelemetryBar(counts, fromPoll) {
     const {nodes} = getActiveGraph();
     const tr = computeGlobalTraffic(nodes);
-    if (tr && (!sparkBuf.down.length || fromPoll || Date.now() - sparkBuf.lastTs > 900)) {
+    if (tr && Number.isFinite(tr.inKbps) && Number.isFinite(tr.outKbps) && (!sparkBuf.down.length || fromPoll || Date.now() - sparkBuf.lastTs > 900)) {
       sparkBuf.lastTs = Date.now();
       sparkBuf.down.push(tr.inKbps); if (sparkBuf.down.length > 24) sparkBuf.down.shift();
       sparkBuf.up.push(tr.outKbps); if (sparkBuf.up.length > 24) sparkBuf.up.shift();
     }
     const sel = selectedRouteKey ? cachedAllRoutes.find(r => r.key === selectedRouteKey) : null;
+    const scopeNote=byId('traffic-scope-note');
+    if(scopeNote && forwardxEmbed) scopeNote.textContent=tr?`${tr.scope} · 新鲜 ${tr.fresh}/${tr.total} 台${serverMeta.status==='error'?' · 本次刷新失败':''} · ${tr.note}`:(serverMeta.status==='error'?'流量加载失败，等待重试':'原生流量加载中…');
     const scopeTag = byId('kpi-scope-tag');
     if (scopeTag) scopeTag.hidden = !sel;
     const setKpi = (idx, label, htmlVal) => {
@@ -3266,7 +3300,7 @@
       const eHost = entryNode ? matchNodeHostName(entryNode) : null;
       const eMap = isAll ? trafficState.volAllByHost : trafficState.volByHost;
       const eVol = eHost ? eMap.get(eHost) : null;
-      setKpi(1, '分段合计（估算）', `<span data-state="${sel.worstState}" style="color:var(--tone,var(--fg))">${rttTxt}</span>`);
+      setKpi(1, (sel.latencyKind||'未知')+' 分段RTT之和', `<span data-state="${sel.worstState}" style="color:var(--tone,var(--fg))">${rttTxt}</span>`);
       setKpi(2, '已测分段', `${valid}<small>/ ${sel.hops.length}</small>`);
       setKpi(3, '路线跳数', `${sel.hops.length}<small>跳 · ${sel.nodeNames.length} 节点</small>`);
       setKpi(4, '异常分段', `<span data-state="${badCnt ? 'bad' : 'good'}" style="color:${badCnt ? 'var(--bad)' : 'var(--fg)'}">${badCnt}<small>段</small></span>`);
@@ -3324,7 +3358,7 @@
     }
     const groupedAll = [...groupedMap.values()].map(g => {
       const m = edgeGroupMetrics(g);
-      return {id: g.id, from: g.from, to: g.to, rtt: m.rtt, state: m.state};
+      return {id: g.id, from: g.from, to: g.to, ...m};
     });
     cachedAllRoutes = enumerateChainRoutes(groupedAll, null, nodeMap);
     if (selectedRouteKey && !cachedAllRoutes.some(r => r.key === selectedRouteKey)) selectedRouteKey = null;
@@ -3345,24 +3379,24 @@
     if (cntEl) cntEl.textContent = String(shown.length);
     if (clrBtn) clrBtn.hidden = !selectedRouteKey;
     const hTitle = byId('rail-hero-title'), hClock = byId('rail-hero-clock'), hSub = byId('rail-hero-sub');
-    const fastest = shown.find(r => r.total !== null && r.missing === 0 && r.worstState !== 'bad') || shown[0];
+    const fastest = shown.find(r => r.businessVerified && r.total !== null && r.missing === 0 && r.worstState !== 'bad');
     if (hTitle) hTitle.textContent = counts.bad ? `业务异常 ${counts.bad} 项` : counts.warn ? `需关注 ${counts.warn} 项` : counts.warming ? `积累采样 ${counts.warming} 项` : counts.unknown ? `数据未知 ${counts.unknown} 项` : counts.display ? '含仅展示连线' : counts.good ? '已测业务TCP正常' : '暂无已验证业务TCP';
     if (hClock) hClock.textContent = clock.format(Date.now());
     if (hSub) {
       if (fastest && fastest.total !== null) {
         const fChain = fastest.nodeNames.join(' → ');
-        hSub.innerHTML = `最快的是 <strong>${esc(fChain)}</strong>，<strong>${num(fastest.total, 1)} ms</strong>。`;
-      } else { hSub.textContent = '等待探测样本完成汇总…'; }
+        hSub.innerHTML = `已验证业务TCP中分段RTT之和最小：<strong>${esc(fChain)}</strong>，<strong>${num(fastest.total, 1)} ms</strong>（非端到端实测）。`;
+      } else { hSub.textContent = '暂无完整已验证业务TCP路线；ICMP、混合和采样中路线只作参考，不参与最快排序。'; }
     }
     if (!shown.length) { listEl.innerHTML = '<div class="notice" style="margin:6px">暂无完整多跳路线。</div>'; return; }
     listEl.innerHTML = shown.map((r, idx) => {
       const lastNode = nodeMap.get(r.nodeIds.at(-1));
       const titleChain = r.nodeNames.join(' → ');
       const hopBrief = r.hops.map(h => h.rtt !== null ? num(h.rtt, 1) : '—').join(' + ');
-      const subParts = [`${r.hops.length} 段`, hopBrief + ' ms'];
+      const subParts = [`${r.hops.length} 段`, r.latencyLabel||'分段RTT之和（非端到端实测）', hopBrief + ' ms', r.businessVerified?'业务TCP已验证':'业务未完整验证 · 参考'];
       const totalStr = r.total !== null ? `${num(r.total, 1)}${r.missing ? '+' : ''} ms` : '—';
       const isSel = r.key === selectedRouteKey;
-      const fastestTag = (idx === 0 && fastest && r.key === fastest.key && shown.length > 1) ? '<span class="rail-fastest">最快</span>' : '';
+      const fastestTag = (fastest && r.key === fastest.key) ? '<span class="rail-fastest">TCP分段和最小</span>' : '';
       return `<div class="rail-item${isSel ? ' is-selected' : ''}" data-rail-route="${esc(r.key)}" data-state="${r.worstState}" role="button" tabindex="0">
         <div class="rail-row-top">
           <div class="rail-path">${lastNode ? flagSvgHtml(lastNode.flag, 15, 10) : ''}<span class="rail-path-txt">${esc(titleChain)}</span>${fastestTag}</div>
@@ -3504,6 +3538,7 @@
   }
 
   function renderAll(refit = false, fromPoll = false) {
+    if(forwardxEmbed)applyNativeHostTraffic();
     if (refit) { viewState.fitted = false; lastTopoStructSig = ''; lastMiniStructSig = ''; }
     if (!fromPoll) applyPageLayout(false);
     renderFilterBar();
@@ -3524,15 +3559,16 @@
   function renderTrafficCardHtml(trInfo, selectedKey) {
     if (!trInfo) return '';
     const activeKey = trInfo.choices.some(c => c.key === selectedKey) ? selectedKey : trInfo.key;
-    const live = getTrafficLiveStats(activeKey) || trInfo;
+    const live = getTrafficLiveStats(activeKey)||{inKbps:null,outKbps:null};
     const tabs = trInfo.choices.length > 1
       ? `<div class="probe-tabs" style="margin-bottom:10px">${trInfo.choices.map(c => `<button type="button" data-select-traffic="${esc(c.key)}" aria-pressed="${c.key === activeKey}">${esc(c.label)}</button>`).join('')}</div>`
       : '';
     return `<div class="chart-card">
       <div class="chart-card-head">
-        <span style="font-size:.84rem;font-weight:600">实时隧道流量 · ${esc(trInfo.host)}</span>
+        <span style="font-size:.84rem;font-weight:600">${trInfo.scope==='upstream-reference'?'上游关联参考流量':trInfo.scope==='host-reference'?'整机参考流量':trInfo.scope==='link'?'独立链路实测流量':'整机流量'} · ${esc(trInfo.host)}</span>
         <span class="traffic-vals"><span id="tr-live-in" style="color:var(--tr-in)" title="服务端入站（客户端上传）">入 ${esc(formatRate(live.inKbps))}</span><span id="tr-live-out" style="color:var(--tr-out)" title="服务端出站（客户端下载）">出 ${esc(formatRate(live.outKbps))}</span></span>
       </div>
+      <p class="meta-line">${esc(trInfo.source||'原生流量')} · ${trInfo.reference?'仅供参考，不代表本链路实测；不计入首页总速率':'仅对应标明的统计范围'} · ${trInfo.fresh===false?'采样过期或尚无有效增量，不显示旧速率':trInfo.latestAt?'最新有效采样 '+new Date(trInfo.latestAt*1000).toLocaleString('zh-CN',{hour12:false}):'新鲜度按原生采样时间校验'}</p>
       ${tabs}
       <div class="plot" id="traffic-plot" tabindex="0">
         <canvas id="traffic-canvas" style="height:152px"></canvas>
@@ -3545,6 +3581,7 @@
         <div>出站均值<b id="tr-out-mean">—</b></div>
         <div>出站峰值<b id="tr-out-peak">—</b></div>
       </div>
+      <div class="meta-line" id="tr-history-status">${trafficState.historyStatus==='loading'?'历史流量加载中…':trafficState.historyStatus==='error'?'历史流量加载失败；实时值独立校验':'仅展示原生有效历史，缺口不补0'}</div>
       <div class="meta-line" id="tr-vol-note" style="margin-top:6px;font-size:.73rem"></div>
     </div>`;
   }
@@ -3553,9 +3590,9 @@
     if (!activeSelection) return;
     const live = getTrafficLiveStats(trafficChartState.key);
     const elIn = byId('tr-live-in'), elOut = byId('tr-live-out');
-    if (live && elIn && elOut) {
-      elIn.textContent = '入 ' + formatRate(live.inKbps);
-      elOut.textContent = '出 ' + formatRate(live.outKbps);
+    if (elIn && elOut) {
+      elIn.textContent = '入 ' + formatRate(live?.inKbps);
+      elOut.textContent = '出 ' + formatRate(live?.outKbps);
     }
     document.querySelectorAll('[data-tr-row-in]').forEach(el => {
       const t = trafficState.live.get(el.dataset.trRowIn);
@@ -3628,7 +3665,7 @@
       if (!r) return closeDrawers();
       const lastN = nodeMap.get(r.nodeIds.at(-1));
       byId('detail-title').innerHTML = `${lastN ? flagSvgHtml(lastN.flag, 20, 13) + ' ' : ''}${esc(r.nodeNames.join(' → '))}`;
-      byId('detail-sub').textContent = `全链路分段统计 · 共 ${r.hops.length} 跳（点击任意分段查看完整走势）`;
+      byId('detail-sub').textContent = `${r.latencyLabel||'分段RTT之和（非端到端实测）'} · ${r.businessVerified?'各段业务TCP已验证':'业务未完整验证，仅参考'} · 共 ${r.hops.length} 跳`;
       const validCnt = r.hops.length - r.missing;
       const badCnt = r.hops.filter(h => h.state === 'bad' || h.state === 'warn').length;
       const rttTxt = r.total !== null ? num(r.total, 1) + (r.missing ? '+' : '') + ' ms' : '—';
@@ -3645,12 +3682,12 @@
         const pct = h.rtt !== null && r.total > 0 ? Math.round((h.rtt / r.total) * 100) + '%' : '—';
         return `<button type="button" class="node-link-row" data-jump-edge="${esc(pairId)}" data-jump-key="" data-from-route="${esc(r.key)}">
           <div><div class="ed-item-title"><span class="dot" style="background:${segCols[i % segCols.length]}"></span>${uN ? flagSvgHtml(uN.flag, 14, 9) : ''} ${esc(r.nodeNames[i])} → ${vN ? flagSvgHtml(vN.flag, 14, 9) : ''} ${esc(r.nodeNames[i+1])}</div>
-          <div class="ed-item-sub">第 ${i + 1} 跳 · 占比 ${pct} · ${STATE_LABELS[h.state] || '未知'}</div></div>
+          <div class="ed-item-sub">第 ${i + 1} 跳 · ${esc(h.latencyKind||'未知')} · 分段RTT占比 ${pct} · ${STATE_LABELS[h.state] || '未知'}</div></div>
           <div style="display:flex;align-items:center;gap:8px"><div style="font:640 .96rem/1.2 var(--mono);color:var(--tone,var(--fg))" data-state="${h.state}">${h.rtt !== null ? num(h.rtt, 1) + ' ms' : '—'}</div><span style="color:var(--dim);font-size:1rem">›</span></div>
         </button>`;
       }).join('');
       body.innerHTML = `<dl class="kpi-grid" style="grid-template-columns:repeat(3,minmax(0,1fr))">
-        <div class="kpi-box"><dt style="white-space:nowrap">分段合计</dt><dd data-state="${r.worstState}" style="color:var(--tone,var(--fg));font-size:1.15rem">${rttTxt}</dd></div>
+        <div class="kpi-box"><dt style="white-space:nowrap">${esc(r.latencyKind||'未知')} 分段RTT之和</dt><dd data-state="${r.worstState}" style="color:var(--tone,var(--fg));font-size:1.15rem">${rttTxt}</dd></div>
         <div class="kpi-box"><dt style="white-space:nowrap">已测分段</dt><dd style="font-size:1.15rem">${validCnt} / ${r.hops.length}</dd></div>
         <div class="kpi-box"><dt style="white-space:nowrap">异常分段</dt><dd style="color:${badCnt ? 'var(--bad)' : 'var(--good)'};font-size:1.15rem">${badCnt} 段</dd></div>
       </dl>
@@ -3702,14 +3739,14 @@
       }
       const groupedAll = [...groupedMap.values()].map(g => {
         const m = edgeGroupMetrics(g);
-        return {id: g.id, from: g.from, to: g.to, rtt: m.rtt, state: m.state};
+        return {id: g.id, from: g.from, to: g.to, ...m};
       });
       const nodeChain = traceReachable([node.id], [node.id], groupedAll);
       const nodeRoutes = enumerateChainRoutes([...nodeChain.edges], {nodeId: node.id}, nodeMap);
       const multiRouteSec = nodeRoutes.some(r => r.hops.length > 1)
         ? (() => {
             const {items, extra} = renderRouteCardsHtml(nodeRoutes, node.id, 24);
-            return `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">经过此节点的完整路线 (${nodeRoutes.length} · 按延迟排序)</div><div class="ed-list">${items}</div>${extra}</div>`;
+            return `<div><div class="meta-line" style="margin-bottom:8px;color:var(--muted)">经过此节点的完整路线 (${nodeRoutes.length} · 已验证TCP优先)</div><div class="ed-list">${items}</div>${extra}</div>`;
           })()
         : '';
       body.innerHTML = trafficSection + multiRouteSec + renderRows(incoming, '入站链路') + renderRows(outgoing, '出站链路') +
@@ -3745,7 +3782,7 @@
     if (!currentEdge.probeKey) {
       const sm = Number(currentEdge.staticMs);
       const smHtml = Number.isFinite(sm) && sm > 0
-        ? `<dl class="kpi-grid"><div class="kpi-box"><dt>固定参考延迟（手动配置）</dt><dd style="color:var(--good-soft)">~${num(sm, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>已计入端到端总延迟累加与最快路线排序</small></div></dl>`
+        ? `<dl class="kpi-grid"><div class="kpi-box"><dt>固定参考延迟（手动配置）</dt><dd style="color:var(--good-soft)">~${num(sm, 1)} <span style="font-size:.82rem;color:var(--muted)">ms</span></dd><small>仅作分段参考，不参与已验证业务TCP最快排序</small></div></dl>`
         : '<div class="notice">此连线为纯展示静态连线，未绑定实时探测。点击右上角「编辑」可设置固定参考延迟以参与总路线计算。</div>';
       body.innerHTML = probeTabs + smHtml;
       return;
@@ -3819,12 +3856,12 @@
     const rows=probes.map(p=>{
       const st=getProbeStatus(p.key),m=p.measurement||{},t=m.totals||{},r=m.recent||{};
       const at=m.latestAt?new Date(m.latestAt*1000).toLocaleString('zh-CN',{hour12:false}):'无';
-      return `<tr><td>${esc(origins[p.source]||p.source)}<small>${esc(p.key)}</small></td><td>${esc(p.targetIp||p.host)}${p.method==='tcping'?':'+esc(p.targetPort):''}<small>${esc(protocol(p))}</small></td><td>${p.method==='ping'?'ICMP延迟':'TCP建连延迟'} ${num(st.rtt,1)} ms<small>${p.method==='ping'?'丢包率':'失败率'} ${t.attempts?num(100*t.failures/t.attempts,2)+'%':'未验证'} (${t.successes||0}/${t.attempts||0})</small></td><td><span data-state="${st.state}">${esc(STATE_LABELS[st.state])}</span><small>${esc(st.reason)}</small><small>最新有效采样 ${esc(at)}</small></td></tr>`;
+      return `<tr><td>${esc(origins[p.source]||p.source)}<small><code>${esc(p.key)}</code></small></td><td><code>${esc(p.targetIp||p.host)}${p.method==='tcping'?':'+esc(p.targetPort):''}</code><small>${esc(protocol(p))}</small></td><td>${p.method==='ping'?'ICMP延迟':'TCP建连延迟'} ${num(st.rtt,1)} ms<small>${p.method==='ping'?'丢包率':'失败率'} ${t.attempts?num(100*t.failures/t.attempts,2)+'%':'未验证'} (${t.successes||0}/${t.attempts||0})</small></td><td><span data-state="${st.state}">${esc(STATE_LABELS[st.state])}</span><small>${esc(st.reason)}</small><small>最新有效采样 ${esc(at)}</small></td></tr>`;
     }).join('');
     const agent=id=>{const a=serverMeta.agents.find(x=>x.id===id);return a?(a.online===true?'在线':a.online===false?'离线':'未知'):'未知';};
     const tabs=probes.map(p=>`<button type="button" data-select-probe="${esc(p.key)}" aria-pressed="${p.key===activeSelection.probeKey}">${esc(origins[p.source]||p.source)} ${esc(p.port||'ICMP')}</button>`).join('');
     const traffic=resolveEdgeTraffic(groupEdgesList,from,to);
-    return `<div class="badge" data-state="${summary.state}">${esc(STATE_LABELS[summary.state])}</div><p class="notice">${esc(summary.reason)}。TCP成功只表示建连可达，不证明UDP或应用协议正常。</p><p class="meta-line">源Agent ${agent(currentEdge.from)} · 目标Agent ${agent(currentEdge.to)}</p><div class="probe-tabs">${tabs}</div><div class="native-table-wrap"><table class="native-observations"><thead><tr><th>探测来源</th><th>真实目标及业务协议</th><th>延迟和30分钟计数</th><th>状态和采样时间</th></tr></thead><tbody>${rows||'<tr><td colspan="4">仅展示或暂无已匹配探测；业务端口未验证</td></tr>'}</tbody></table></div><p class="meta-line">计数来源为已入库原生批次；稳定上报节流造成的稀疏不按丢包补齐。重复规则共享目标端口时，探测计数不重复累加。</p><div class="chart-card"><div class="chart-card-head">所选探测延迟走势 · ${esc(RANGES[range].label)}<span id="detail-chart-note"></span></div><div class="plot" id="detail-plot" tabindex="0"><canvas id="detail-canvas"></canvas><p class="plot-msg" id="detail-plot-msg">正在读取已隔离的采样…</p><div class="tooltip" id="detail-tooltip" hidden></div></div><div class="chart-stats"><div>均值<b id="stat-mean">—</b></div><div>最低<b id="stat-min">—</b></div><div>P95<b id="stat-p95">—</b></div><div>峰值<b id="stat-peak">—</b></div></div></div>`+(traffic?`<p class="meta-line">独立链路流量来源：${esc(traffic.source)}；仅对应本方向的规则。</p>`+renderTrafficCardHtml(traffic,activeSelection.trafficKey):'<p class="notice">独立链路流量暂无可准确归属的数据。</p>');
+    return `<div class="badge" data-state="${summary.state}">${esc(STATE_LABELS[summary.state])}</div><p class="notice">${esc(summary.reason)}。TCP成功只表示建连可达，不证明UDP或应用协议正常。</p><p class="meta-line">源Agent ${agent(currentEdge.from)} · 目标Agent ${agent(currentEdge.to)}</p><div class="probe-tabs">${tabs}</div><div class="native-table-wrap"><table class="native-observations"><thead><tr><th>探测来源</th><th>真实目标及业务协议</th><th>延迟和30分钟计数</th><th>状态和采样时间</th></tr></thead><tbody>${rows||'<tr><td colspan="4">仅展示或暂无已匹配探测；业务端口未验证</td></tr>'}</tbody></table></div><p class="meta-line">计数来源为已入库原生批次；稳定上报节流造成的稀疏不按丢包补齐。重复规则共享目标端口时，探测计数不重复累加。</p><div class="chart-card"><div class="chart-card-head">所选探测延迟走势 · ${esc(RANGES[range].label)}<span id="detail-chart-note"></span></div><div class="plot" id="detail-plot" tabindex="0"><canvas id="detail-canvas"></canvas><p class="plot-msg" id="detail-plot-msg">正在读取已隔离的采样…</p><div class="tooltip" id="detail-tooltip" hidden></div></div><div class="chart-stats"><div>均值<b id="stat-mean">—</b></div><div>最低<b id="stat-min">—</b></div><div>P95<b id="stat-p95">—</b></div><div>峰值<b id="stat-peak">—</b></div></div></div>`+(traffic?`<p class="meta-line">${traffic.reference?'参考流量（非本链路实测）':'独立链路流量'}来源：${esc(traffic.source)}。</p>`+renderTrafficCardHtml(traffic,activeSelection.trafficKey):'<p class="notice">独立链路流量暂无可准确归属的数据。</p>');
   }
   function drawDetailChart() {
     const canvas = byId('detail-canvas'), plot = byId('detail-plot'), msg = byId('detail-plot-msg'), tip = byId('detail-tooltip');
@@ -3934,7 +3971,9 @@
 
     const ready = pts.length > 0;
     plot.dataset.ready = ready;
-    if (msg) { msg.hidden = ready; if (!ready) msg.textContent = '正在读取流量走势…'; }
+    const historyStatus=byId('tr-history-status');
+    if(historyStatus)historyStatus.textContent=trafficState.historyStatus==='loading'?'历史流量加载中…':trafficState.historyStatus==='error'?'历史刷新失败；如有曲线为上次成功结果，实时值独立校验':'仅展示原生有效历史，缺口不补0';
+    if (msg) { msg.hidden = ready; if (!ready) msg.textContent = forwardxEmbed ? (trafficState.historyStatus==='loading'?'历史流量加载中…':trafficState.historyStatus==='error'?'历史流量加载失败，等待重试':trafficChartState.key?.startsWith('HOST@')?'整机速率暂无历史走势；实时值单独展示':'该时间窗暂无有效规则流量；不填充为0') : '正在读取流量走势…'; }
     if (tip) tip.hidden = true;
     trafficChartState.geometry = null;
     if (ready) {
@@ -3951,7 +3990,7 @@
         const winBytes = (inMean + outMean) * 125 * (range * 60);
         const vt = getTrafficVolTotal(trafficChartState.key);
         const lbl = vt?.isAll ? '总累计' : '近 24h 累计';
-        volNote.textContent = `近 ${RANGES[range].label}消耗 ${formatBytes(winBytes)}${vt ? ` · ${lbl} ${formatBytes(vt.totalBytes)}（入 ${formatBytes(vt.inBytes)} · 出 ${formatBytes(vt.outBytes)}）` : ''}`;
+        volNote.textContent = forwardxEmbed?'仅展示原生有效速率；不根据稀疏样本推算本链路累计消耗':`近 ${RANGES[range].label}消耗 ${formatBytes(winBytes)}${vt ? ` · ${lbl} ${formatBytes(vt.totalBytes)}（入 ${formatBytes(vt.inBytes)} · 出 ${formatBytes(vt.outBytes)}）` : ''}`;
       }
     }
     const maxV = Math.max(10, ...pts.map(p => Math.max(p.inV, p.outV))) * 1.15;
@@ -4324,6 +4363,59 @@
     renderEditor();
   }
 
+  const probeBatch={source:'',target:'',method:'',state:'',origin:'',selected:new Set(),busy:false};
+  function filteredManagementProbes() {
+    return probeMgr.probes.filter(p=>(!probeBatch.source||p.agent===probeBatch.source)
+      && (!probeBatch.target||((p.targetIp||p.host||'')+' '+(p.name||'')).toLowerCase().includes(probeBatch.target.toLowerCase()))
+      && (!probeBatch.method||p.method===probeBatch.method) && (!probeBatch.origin||p.source===probeBatch.origin)
+      && (!probeBatch.state||getProbeStatus(p.key).state===probeBatch.state));
+  }
+  function renderProbeBatchControls(visible) {
+    if(!forwardxEmbed)return '';
+    const option=(value,label,current)=>`<option value="${esc(value)}"${value===current?' selected':''}>${esc(label)}</option>`;
+    return `<form id="probe-filter-form" class="pub-card"><strong>批量探针管理</strong><div class="probe-batch-filters">
+      <div class="field"><label>发包来源</label><select name="source"><option value="">全部主机</option>${probeMgr.agents.map(a=>option(a.id,a.name,probeBatch.source)).join('')}</select></div>
+      <div class="field"><label>目标地址或名称</label><input name="target" value="${esc(probeBatch.target)}" placeholder="IP / 域名 / 名称"></div>
+      <div class="field"><label>探测方式</label><select name="method"><option value="">全部方式</option>${option('tcping','TCP',probeBatch.method)}${option('ping','ICMP',probeBatch.method)}</select></div>
+      <div class="field"><label>采样状态</label><select name="state"><option value="">全部状态</option>${['good','warn','bad','warming','unknown'].map(k=>option(k,STATE_LABELS[k],probeBatch.state)).join('')}</select></div>
+      <div class="field"><label>数据来源</label><select name="origin"><option value="">全部来源</option>${[['native-rule','原生规则'],['independent-tcp','独立TCP'],['independent-icmp','独立ICMP']].map(([v,l])=>option(v,l,probeBatch.origin)).join('')}</select></div>
+      <button class="btn btn-xs" type="submit">筛选 ${visible.length}/${probeMgr.probes.length}</button></div></form>
+      <form id="probe-batch-form" class="pub-card"><div class="ed-row"><button type="button" class="btn btn-xs" id="probe-select-visible">选择筛选内可管理探针</button><button type="button" class="btn btn-xs" id="probe-clear-selection">清空选择</button></div>
+      <div class="ed-row"><div class="field"><label>操作（已选 <span id="probe-selected-count">${probeBatch.selected.size}</span>）</label><select name="operation"><option value="interval">安全替换并调整间隔</option><option value="disable">停用并保留历史</option></select></div></div>
+      <div class="ed-row"><div class="field"><label>TCP间隔秒</label><input name="tcpInterval" type="number" min="5" max="86400" value="30" required></div><div class="field"><label>ICMP间隔秒</label><input name="icmpInterval" type="number" min="5" max="86400" value="60" required></div></div>
+      <p class="notice">最多50个；原生规则、共享和关联自动化探针只读。提交前展示选择清单；并发冲突逐项报告，不自动重试或覆盖。TCP原生覆盖继续复用。</p>
+      <button class="btn btn-primary btn-xs" type="submit"${probeBatch.busy?' disabled':''}>${probeBatch.busy?'处理中…':'审核所选操作'}</button></form>`;
+  }
+  function bindProbeBatchEvents() {
+    const filter=byId('probe-filter-form');
+    if(filter)filter.onsubmit=ev=>{ev.preventDefault();const fd=new FormData(filter);for(const k of ['source','target','method','state','origin'])probeBatch[k]=String(fd.get(k)||'').trim();renderEditor();};
+    document.querySelectorAll('[data-batch-probe]').forEach(el=>el.onchange=()=>{if(el.checked)probeBatch.selected.add(el.dataset.batchProbe);else probeBatch.selected.delete(el.dataset.batchProbe);const count=byId('probe-selected-count');if(count)count.textContent=String(probeBatch.selected.size);});
+    const select=byId('probe-select-visible'),clear=byId('probe-clear-selection');
+    if(select)select.onclick=()=>{for(const p of filteredManagementProbes())if(p.managed===true && probeBatch.selected.size<50)probeBatch.selected.add(p.key);renderEditor();};
+    if(clear)clear.onclick=()=>{probeBatch.selected.clear();renderEditor();};
+    const form=byId('probe-batch-form');
+    if(form)form.onsubmit=async ev=>{
+      ev.preventDefault();if(probeBatch.busy)return;
+      const selected=probeMgr.probes.filter(p=>probeBatch.selected.has(p.key));
+      if(!selected.length){probeMgr.msg='请先选择可管理的独立探针';renderEditor();return;}
+      const fd=new FormData(form),operation=String(fd.get('operation')),tcpInterval=Number(fd.get('tcpInterval')),icmpInterval=Number(fd.get('icmpInterval'));
+      const review=selected.map(p=>`${p.key} · ${p.method==='ping'?'ICMP':'TCP'} · ${p.targetIp||p.host}:${p.targetPort||'—'} · ${operation==='disable'?'停用并保留历史':p.method==='ping'?icmpInterval+'秒':tcpInterval+'秒'}`).join('\n');
+      if(!confirm(`审核 ${selected.length} 个探针的操作（包括筛选外仍选中的项）：\n${review}\n旧统计保留；独立新ID隔离配置。继续？`))return;
+      probeBatch.busy=true;renderEditor();
+      try {
+        const res=await fetch('/api/probes/batch',{method:'POST',headers:{'Content-Type':'application/json',...apiAuthHeaders()},body:JSON.stringify({operation,tcpInterval,icmpInterval,items:selected.map(p=>({key:p.key,configFingerprint:p.configFingerprint}))})});
+        const data=await res.json();if(!res.ok||!Array.isArray(data.results))throw new Error(data.error||'批量操作失败');
+        for(const item of data.results)if(item.ok){
+          if(item.disabled){config.edges=config.edges.filter(e=>e.probeKey!==item.key);serverMeta.probes.delete(item.key);probeMgr.probes=probeMgr.probes.filter(p=>p.key!==item.key);}
+          else applyNativeProbeResult(item);
+          probeBatch.selected.delete(item.key);
+        }
+        probeMgr.msg=data.results.map(item=>item.ok?`${item.key}：${item.disabled?'已停用':item.message||'已保存'}`:`${item.key}：${item.error}`).join('；');
+        saveConfig();await fetchServerMeta();renderAll(true);
+      }catch(error){probeMgr.msg=error.message||'批量操作失败';}
+      finally{probeBatch.busy=false;renderEditor();}
+    };
+  }
   function renderEditor() {
     [...byId('editor-tabs').querySelectorAll('button')].forEach(b => {
       b.setAttribute('aria-selected', String(b.dataset.tab === editorTab));
@@ -4457,7 +4549,8 @@
         const stTxt = a.type === 'agent' ? (a.online ? ' · 在线' : ' · 等待接入') : '';
         return `<option value="${esc(a.id)}"${curAg === a.id ? ' selected' : ''}>${esc(a.name)} (${esc(a.id)}${stTxt})</option>`;
       }).join('');
-      const managedHtml = probeMgr.probes.map(mp => {
+      const visibleProbes=filteredManagementProbes();
+      const managedHtml = visibleProbes.map(mp => {
         const st = getProbeStatus(mp.key);
         const rtt = Number.isFinite(st.rtt) ? num(st.rtt, 1) + ' ms' : '—';
         const delBtn = probeMgr.confirmDel === mp.key
@@ -4465,8 +4558,8 @@
           : `<button type="button" class="btn btn-xs btn-danger" data-ask-del-probe="${esc(mp.key)}">停用探针</button>`;
         return `<div class="ed-item">
           <div class="ed-item-main">
-            <div class="ed-item-title"><span class="dot" data-state="${st.state}"></span>${esc(mp.name || mp.key)} <span class="ed-tag">${esc(mp.agent)}</span><span class="ed-tag">${esc(mp.mode === 'icmp' ? 'ICMP' : mp.mode === 'tcp_only' ? '仅TCP:' + mp.port : 'TCP:' + mp.port)}</span></div>
-            <div class="ed-item-sub"><code>${esc(mp.key)}</code> · 延迟 ${rtt}</div>
+            <div class="ed-item-title">${forwardxEmbed?`<input type="checkbox" data-batch-probe="${esc(mp.key)}" aria-label="选择 ${esc(mp.key)}"${probeBatch.selected.has(mp.key)?' checked':''}${mp.managed!==true?' disabled':''}>`:''}<span class="dot" data-state="${st.state}"></span>${esc(mp.name || mp.key)} <span class="ed-tag">${esc(mp.agent)}</span><span class="ed-tag">${esc(mp.mode === 'icmp' ? 'ICMP' : mp.mode === 'tcp_only' ? '仅TCP:' + mp.port : 'TCP:' + mp.port)}</span></div>
+            <div class="ed-item-sub"><code>${esc(mp.key)}</code> · ${esc(mp.targetIp||mp.host)} · ${mp.interval?mp.interval+'秒':'原生调度'} · 延迟 ${rtt}</div>
           </div>
           <div style="display:flex;gap:5px;flex-shrink:0">
             ${mp?.managed === false ? '<span class="ed-tag">原生规则或共享探针只读</span>' : `<button type="button" class="btn btn-xs" data-edit-probe="${esc(mp.key)}">修改</button>`}
@@ -4495,14 +4588,15 @@
           <div class="field"><label>自定义名称（用户 / 目标名）</label><input name="name" required value="${esc(ep?.name || draft?.name || '')}" placeholder="如 家宽-电信 / 办公网络"></div>
           <div class="field"><label>地区与类别</label><div style="display:flex;gap:5px"><select name="flag" style="min-width:0;flex:1">${flagOpts(ep?.flag || draft?.flag || 'CN')}</select><select name="role" style="flex:0 0 88px"><option value="user"${curRole === 'user' ? ' selected' : ''}>用户</option><option value="entry"${curRole === 'entry' ? ' selected' : ''}>入口</option><option value="relay"${curRole === 'relay' ? ' selected' : ''}>中转</option><option value="exit"${curRole === 'exit' ? ' selected' : ''}>落地</option></select></div></div>
         </div>
-        <div class="ed-row"><div class="field"><label>主探测间隔秒</label><input type="number" name="interval" min="5" max="86400" value="${ep?.interval || (curMode==='icmp'?60:30)}"></div><div class="field"><label>组合模式辅助ICMP间隔秒</label><input type="number" name="icmpInterval" min="5" max="86400" value="60"></div></div><div class="notice">业务TCP默认30秒，辅助ICMP默认60秒。优先复用原生规则覆盖；配置变更创建替代serviceId并停用旧探针，保留历史。共享和关联自动化的探针只读。</div>
+        <div class="ed-row"><div class="field"><label>TCP间隔秒（默认30）</label><input type="number" name="tcpInterval" min="5" max="86400" value="${curMode==='icmp'?30:(ep?.interval||30)}"${curMode==='icmp'?' disabled':''}></div><div class="field"><label>ICMP间隔秒（默认60）</label><input type="number" name="icmpInterval" min="5" max="86400" value="${curMode==='icmp'?(ep?.interval||60):60}"${curMode==='tcp_only'?' disabled':''}></div></div><div class="notice">业务TCP默认30秒，辅助ICMP默认60秒。优先复用原生规则覆盖；配置变更创建替代serviceId并停用旧探针，保留历史。共享和关联自动化的探针只读。</div>
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="meta-line" style="font-size:.73rem">${esc(probeMgr.msg)}</span>
           <button type="submit" class="btn btn-primary btn-xs">${ep ? '保存修改' : '+ 添加并开始测试'}</button>
         </div>
       </form>
       <div class="ed-sec-title"><span>已创建的延迟测试 (${probeMgr.probes.length})</span><span style="font-weight:400;color:var(--dim)">停用后保留全部历史</span></div>
-      <div class="ed-list">${managedHtml || '<div class="meta-line">暂无通过面板添加的延迟测试</div>'}</div>`;
+      ${renderProbeBatchControls(visibleProbes)}
+      <div class="ed-list">${managedHtml || '<div class="meta-line">当前筛选无探针</div>'}</div>`;
       bindEditorEvents();
       return;
     }
@@ -4525,7 +4619,7 @@
             <div class="field"><label>起点节点</label><select name="from">${nodeOpts(e.from)}</select></div>
             <div class="field"><label>终点节点</label><select name="to">${nodeOpts(e.to)}</select></div>
           </div>
-          ${isStatic ? `<div class="field"><label>固定参考延迟 ms（可选，留空显示「静态连线」）</label><input name="staticMs" type="number" min="0.1" max="5000" step="0.1" value="${Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? esc(e.staticMs) : ''}" placeholder="如 32（填写后将计入总路线延迟与最快排序）"></div>` : ''}
+          ${isStatic ? `<div class="field"><label>固定参考延迟 ms（可选，留空显示「静态连线」）</label><input name="staticMs" type="number" min="0.1" max="5000" step="0.1" value="${Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? esc(e.staticMs) : ''}" placeholder="如 32（仅参考，不参与已验证业务最快排序）"></div>` : ''}
           ${mp ? `<div class="ed-row">
             <div class="field"><label>发包机器</label><select name="probeAgent">${agOptsHtml}</select></div>
             <div class="field"><label>探测方式（TCP / ICMP）</label><select name="probeMode" id="ef-probe-mode">
@@ -4537,7 +4631,7 @@
           <div class="ed-row">
             <div class="field"><label>目标地址（IP / 域名）</label><input name="probeHost" required value="${esc(mp.host || '')}" placeholder="如 203.0.113.10"></div>
             <div class="field"><label>TCP 端口</label><input name="probePort" id="ef-probe-port" type="number" min="1" max="65535" value="${esc(mp.port || '')}"${mpMode === 'icmp' ? ' disabled' : ''} placeholder="真实业务端口"></div>
-          </div>` : (!isStatic ? `<div class="meta-line" style="font-size:.71rem">当前探测键为服务器手工配置（非面板托管），如需前端切换 TCP/ICMP 请在「延迟探测」页新建托管探测。</div>` : '')}
+          </div><div class="ed-row"><div class="field"><label>TCP间隔秒</label><input name="probeTcpInterval" type="number" min="5" max="86400" value="${mpMode==='icmp'?30:mp.interval||30}"></div><div class="field"><label>ICMP间隔秒</label><input name="probeIcmpInterval" type="number" min="5" max="86400" value="${mpMode==='icmp'?mp.interval||60:60}"></div></div>` : (!isStatic ? `<div class="meta-line" style="font-size:.71rem">当前探测键为服务器手工配置（非面板托管），如需前端切换 TCP/ICMP 请在「延迟探测」页新建托管探测。</div>` : '')}
           <div class="ed-row">
             <div class="field"><label>对应 ForwardX 探测键${isStatic ? '（展示连线留空）' : ''}</label><input name="probeKey" value="${esc(e.probeKey || '')}"${isStatic ? ' readonly placeholder="无探测数据"' : ' readonly'} style="opacity:.72"></div>
             <div class="field"><label>IP 掩码 / 备注</label><input name="ipMask" value="${esc(e.ipMask || '')}" placeholder="如 198.51.*.*"></div>
@@ -4546,7 +4640,7 @@
             <div class="field"><label>告警阈值 ms（留空自动基线）</label><input name="warnMs" type="number" min="1" max="5000" step="1" value="${Number.isFinite(Number(e.warnMs)) && Number(e.warnMs) > 0 ? esc(e.warnMs) : ''}" placeholder="自动"></div>
             <div class="field"><label>异常阈值 ms（留空自动基线）</label><input name="badMs" type="number" min="1" max="5000" step="1" value="${Number.isFinite(Number(e.badMs)) && Number(e.badMs) > 0 ? esc(e.badMs) : ''}" placeholder="自动"></div>
           </div>` : ''}
-          ${trafficState.live.size ? `<div class="field"><label>绑定隧道实时流量（可选，用户虚线不显示）</label><select name="trafficKey"><option value="">不绑定单隧道流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)} (${esc(formatRate(t.totalKbps))})</option>`).join('')}</select></div>` : ''}
+          ${trafficBindingField(e)}
           <div class="meta-line" id="ef-msg" style="font-size:.73rem;color:var(--bad)"></div>
           <div style="display:flex;gap:8px;justify-content:flex-end">
             <button type="button" class="btn btn-ghost" id="ed-cancel">取消</button>
@@ -4588,7 +4682,7 @@
         <div class="ed-item">
           <div class="ed-item-main">
             <div class="ed-item-title">${esc(allNodes.find(n => n.id === e.from)?.name || e.from)} → ${esc(allNodes.find(n => n.id === e.to)?.name || e.to)} ${Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? `<span class="ed-tag">参考 ~${num(Number(e.staticMs), 1)} ms</span>` : '<span class="ed-tag">纯展示</span>'}</div>
-            <div class="ed-item-sub">${esc(e.ipMask || (Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '已计入端到端总延迟与路线排序' : '仅用于表达多跳落地层级'))}</div>
+            <div class="ed-item-sub">${esc(e.ipMask || (Number.isFinite(Number(e.staticMs)) && Number(e.staticMs) > 0 ? '固定参考值，不参与已验证业务TCP最快排序' : '仅用于表达多跳落地层级'))}</div>
           </div>
           <div style="display:flex;gap:5px;flex-shrink:0">
             <button type="button" class="btn btn-xs" data-edit-edge="${esc(e.id)}">编辑</button>
@@ -4736,7 +4830,9 @@
       const mp = probeMgr.probes.find(x => x.key === btn.dataset.editProbe);
       if (mp) { probeMgr.editProbe = {...mp}; probeMgr.draft = null; probeMgr.msg = ''; renderEditor(); setTimeout(() => byId('bp-host')?.focus(), 30); }
     });
+    bindProbeBatchEvents();
     const bpForm = byId('backend-probe-form');
+    if(bpForm)bpForm.querySelector('[name="mode"]').addEventListener('change',ev=>{bpForm.querySelector('[name="tcpInterval"]').disabled=ev.target.value==='icmp';bpForm.querySelector('[name="icmpInterval"]').disabled=ev.target.value==='tcp_only';});
     if (bpForm) bpForm.onsubmit = ev => {
       ev.preventDefault();
       const fd = new FormData(bpForm);
@@ -4753,7 +4849,7 @@
       const key = isEdit ? probeMgr.editProbe.key : (slug.length >= 4 && !discoveredKeys.has(slug) ? slug : `${agent}-u${Date.now().toString(36).slice(-5)}`);
       const role = String(fd.get('role') || 'user'), flag = String(fd.get('flag') || 'CN');
       const targetNodeId = isEdit ? probeMgr.editProbe.targetNodeId : (probeMgr.draft?.targetNodeId || probeMgr.agents.find(a=>a.address===host)?.id || null);
-      createBackendProbe({key:isEdit?key:undefined, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag, targetNodeId, interval:Number(fd.get('interval')) || (mode==='icmp'?60:30), icmpInterval:Number(fd.get('icmpInterval')) || 60, configFingerprint:probeMgr.editProbe?.configFingerprint}, {name, flag, role, targetNodeId, isEdit});
+      createBackendProbe({key:isEdit?key:undefined, agent, mode, host, port: mode === 'icmp' ? null : port, name, role, flag, targetNodeId, tcpInterval:Number(fd.get('tcpInterval')||30), icmpInterval:Number(fd.get('icmpInterval')||60), configFingerprint:probeMgr.editProbe?.configFingerprint}, {name, flag, role, targetNodeId, isEdit});
     };
     host.querySelectorAll('[data-ask-del-probe]').forEach(btn => btn.onclick = () => {
       probeMgr.confirmDel = btn.dataset.askDelProbe; renderEditor();
@@ -4832,7 +4928,7 @@
       const fd = new FormData(edgeForm);
       const from = String(fd.get('from')), to = String(fd.get('to'));
       if (!from || !to || from === to) return;
-      const pk = String(fd.get('probeKey')).trim();
+      let pk = String(fd.get('probeKey')||'').trim();
       const mp = pk ? probeMgr.probes.find(p => p.key === pk) : null;
       if (mp && fd.has('probeMode')) {
         const pMode = String(fd.get('probeMode') || mp.mode);
@@ -4841,7 +4937,7 @@
         let pPort = Number(fd.get('probePort')) || mp.port;
         const sp = pHost.match(/^([^:\s]+):(\d{1,5})$/);
         if (sp) { pHost = sp[1]; pPort = Number(sp[2]); }
-        const changed = pMode !== mp.mode || pAgent !== mp.agent || pHost !== mp.host || (pMode !== 'icmp' && pPort !== Number(mp.port));
+        const changed = pMode !== mp.mode || pAgent !== mp.agent || pHost !== mp.host || (pMode !== 'icmp' && pPort !== Number(mp.port)) || (pMode==='icmp'?Number(fd.get('probeIcmpInterval')):Number(fd.get('probeTcpInterval')))!==Number(mp.interval);
         if (changed) {
           const msgEl = byId('ef-msg');
           if (msgEl) msgEl.textContent = '正在同步探测配置到服务端…';
@@ -4849,15 +4945,15 @@
             const res = await fetch('/api/probes', {
               method: 'POST',
               headers: {'Content-Type':'application/json', ...apiAuthHeaders()},
-              body: JSON.stringify({key: mp.key, agent: pAgent, mode: pMode, host: pHost, port: pMode === 'icmp' ? null : pPort, name: mp.name, role: mp.role, flag: mp.flag, targetNodeId:mp.targetNodeId, configFingerprint:mp.configFingerprint, interval:mp.interval})
+              body: JSON.stringify({key: mp.key, agent: pAgent, mode: pMode, host: pHost, port: pMode === 'icmp' ? null : pPort, name: mp.name, role: mp.role, flag: mp.flag, targetNodeId:mp.targetNodeId, configFingerprint:mp.configFingerprint, tcpInterval:Number(fd.get('probeTcpInterval')||30),icmpInterval:Number(fd.get('probeIcmpInterval')||60)})
             });
             const data = await res.json().catch(() => ({}));
             if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
             if (forwardxEmbed && data.probe) applyNativeProbeResult(data);
             const updated = data.probe || {...mp, agent: pAgent, mode: pMode, host: pHost, port: pMode === 'icmp' ? null : pPort};
             probeMgr.probes = probeMgr.probes.map(x => x.key === mp.key ? updated : x);
-            if (data.replacedKey) { editingItem.data.probeKey=updated.key; for(const edge of config.edges) if(edge.probeKey===data.replacedKey)edge.probeKey=updated.key; if((config.hiddenProbes||[]).includes(data.replacedKey))config.hiddenProbes.push(updated.key); }
-            serverMeta.probes.set(mp.key, {...(serverMeta.probes.get(mp.key) || {}), agent: pAgent, mode: pMode});
+            if (data.replacedKey) { pk=updated.key;editingItem.data.probeKey=updated.key; for(const edge of config.edges) if(edge.probeKey===data.replacedKey)edge.probeKey=updated.key; if((config.hiddenProbes||[]).includes(data.replacedKey))config.hiddenProbes.push(updated.key); }
+            serverMeta.probes.set(updated.key, {...updated, agent: pAgent, mode: pMode});
           } catch (err) {
             if (msgEl) msgEl.textContent = '更新探测失败：' + (err.message || err);
             return;
@@ -4872,12 +4968,14 @@
       const prevEdge = config.edges.find(e => e.id === id);
       const payload = {
         id, from, to, probeKey:pk, ipMask:String(fd.get('ipMask')).trim(),
-        ...(trafficKey ? {trafficKey} : {}),
+        ...(prevEdge?.trafficKeys ? {trafficKeys:prevEdge.trafficKeys} : {}),
+        ...(prevEdge?.businessRules ? {businessRules:prevEdge.businessRules} : {}),
         ...(prevEdge?.trafficHost ? {trafficHost:prevEdge.trafficHost} : {}),
         ...(Number.isFinite(warnMs) && warnMs > 0 ? {warnMs} : {}),
         ...(Number.isFinite(badMs) && badMs > 0 ? {badMs} : {}),
         ...(!pk && Number.isFinite(staticMs) && staticMs > 0 && staticMs <= 5000 ? {staticMs: Math.round(staticMs * 10) / 10} : {})
       };
+      applyTrafficBinding(payload,trafficKey);
       const idx = config.edges.findIndex(e => e.id === id);
       if (idx >= 0) config.edges[idx] = payload; else config.edges.push(payload);
       if (forwardxEmbed) {
@@ -5447,7 +5545,7 @@
         if (!pathEdges.length) return;
         if (focusFilter?.nodeId && !nodeIds.includes(focusFilter.nodeId)) return;
         if (focusFilter?.edgeId && !pathEdges.some(e => e.id === focusFilter.edgeId)) return;
-        const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown'}));
+        const hops = pathEdges.map(e => ({rtt: Number.isFinite(e.rtt) ? e.rtt : null, state: e.state || 'unknown',businessVerified:e.businessVerified===true,latencyKind:e.latencyKind||'未知'}));
         const valid = hops.filter(h => h.rtt !== null).map(h => h.rtt);
         const missing = hops.length - valid.length;
         const total = valid.length ? valid.reduce((a, b) => a + b, 0) : null;
@@ -5455,7 +5553,7 @@
         for (const h of hops) if ((stateRank[h.state] ?? 1) > (stateRank[worstState] ?? 0)) worstState = h.state;
         if (forwardxEmbed) worstState=FXMonitorNative.routeState(hops);
         const key = nodeIds.join('>');
-        const cand = {key, nodeIds: [...nodeIds], nodeNames: nodeIds.map(id => nodeMap.get(id)?.name || id), edgeIds: pathEdges.map(e => e.id), hops, total, missing, worstState};
+        const cand = {...(forwardxEmbed?FXMonitorNative.routeSummary(hops):{}),key, nodeIds: [...nodeIds], nodeNames: nodeIds.map(id => nodeMap.get(id)?.name || id), edgeIds: pathEdges.map(e => e.id), hops, total, missing, worstState};
         const prev = byKey.get(key);
         if (!prev || (cand.missing < prev.missing) || (cand.missing === prev.missing && (cand.total ?? 1e9) < (prev.total ?? 1e9))) byKey.set(key, cand);
         return;
@@ -5467,7 +5565,7 @@
       }
     };
     starts.forEach(s => dfs(s, [s], [], new Set([s])));
-    return [...byKey.values()].sort((a, b) => (a.missing - b.missing) || ((a.total ?? 1e9) - (b.total ?? 1e9)) || (a.hops.length - b.hops.length));
+    return [...byKey.values()].sort((a, b) => (Number(b.businessVerified===true)-Number(a.businessVerified===true)) || (a.missing - b.missing) || ((a.total ?? 1e9) - (b.total ?? 1e9)) || (a.hops.length - b.hops.length));
   }
   function summarizeRoutesText(routes) {
     if (!routes.length) return '';
@@ -5476,7 +5574,7 @@
     if (routes.length === 1) {
       const r = routes[0];
       if (!Number.isFinite(r.total)) return ` · ${r.hops.length} 跳（暂无延迟）`;
-      return ` · 累计 ${num(r.total, 1)}${r.missing ? '+' : ''} ms (${r.hops.length} 跳)`;
+      return ` · 分段RTT之和（非端到端实测） ${num(r.total, 1)}${r.missing ? '+' : ''} ms (${r.hops.length} 跳)`;
     }
     if (!vals.length) return ` · 共 ${routes.length} 条路径`;
     const minT = Math.min(...vals), maxT = Math.max(...vals);
@@ -5489,12 +5587,12 @@
         const nm = esc(r.nodeNames[idx]);
         return id === focusNodeId ? `<span class="rtp-focus">${nm}</span>` : `<span>${nm}</span>`;
       }).join('<span class="rtp-sep">→</span>');
-      const hopText = r.hops.length > 1 ? r.hops.map(h => h.rtt !== null ? num(h.rtt, 1) : '—').join(' + ') + ' ms' : '单跳直连';
+      const hopText = (r.latencyLabel||'分段RTT之和（非端到端实测）')+' · '+r.hops.map(h => (h.latencyKind||'未知')+' '+(h.rtt !== null ? num(h.rtt, 1) : '—')).join(' + ')+' ms';
       const totalStr = r.total !== null ? `${num(r.total, 1)}${r.missing ? '+' : ''} ms` : '—';
       const subLbl = r.missing ? `缺 ${r.missing} 段` : `${r.hops.length} 跳`;
       return `<div class="rtp-item"><div class="rtp-path-col"><div class="rtp-path"><span class="dot" data-state="${r.worstState}"></span>${chainHtml}</div><div class="rtp-hops">${hopText}</div></div><div class="rtp-total" data-state="${r.worstState}">${totalStr}<small>${subLbl}</small></div></div>`;
     }).join('');
-    const extra = routes.length > limit ? `<div class="rtp-more">已展示最快的 ${limit} / ${routes.length} 条完整路径，可点击上方入口或落地筛选芯片进一步聚焦。</div>` : '';
+    const extra = routes.length > limit ? `<div class="rtp-more">已展示 ${limit} / ${routes.length} 条路径（已验证TCP优先），可点击上方入口或落地筛选芯片进一步聚焦。</div>` : '';
     return {items, extra};
   }
 
@@ -5553,7 +5651,7 @@
     const allEdges = [...svg.querySelectorAll('.edge-g')].map(el => ({
       id:el.dataset.edgeId, from:el.dataset.from, to:el.dataset.to,
       rtt:el.dataset.rtt ? Number(el.dataset.rtt) : null,
-      state:el.dataset.state || 'unknown'
+      state:el.dataset.state || 'unknown',...(forwardxEmbed?edgeGroupMetrics({from:el.dataset.from,to:el.dataset.to,items:getActiveGraph().edges.filter(e=>e.from===el.dataset.from && e.to===el.dataset.to)}):{})
     }));
     const nodeMap = new Map(getActiveGraph().nodes.map(n => [n.id, n]));
     let chain, routes = [], focusLabel = '', focusNodeId = null;
@@ -5578,7 +5676,7 @@
       const showPanel = routes.length > 1 || (routes[0]?.hops.length > 1);
       if (showPanel) {
         const {items, extra} = renderRouteCardsHtml(routes, focusNodeId, 12);
-        rtp.innerHTML = `<div class="rtp-head"><strong>路径延迟明细 · ${esc(focusLabel)}</strong><span class="rtp-meta">共 ${routes.length} 条完整路径（按总延迟从低到高 · 单击节点可在右侧固定查看）</span></div><div class="rtp-grid">${items}</div>${extra}`;
+        rtp.innerHTML = `<div class="rtp-head"><strong>路径延迟明细 · ${esc(focusLabel)}</strong><span class="rtp-meta">共 ${routes.length} 条路径（已验证业务TCP优先，按分段RTT之和排序 · 单击节点可在右侧固定查看）</span></div><div class="rtp-grid">${items}</div>${extra}`;
         rtp.hidden = false;
       } else {
         rtp.hidden = true;
@@ -5663,9 +5761,7 @@
     if (!list.length) return;
     const e = list[0];
     const nodeOpts = sel => allNodes.map(n => `<option value="${esc(n.id)}"${n.id === sel ? ' selected' : ''}>${esc(n.name)}</option>`).join('');
-    const trOpts = trafficState.live.size
-      ? `<select name="trafficKey"><option value="">不绑定单隧道流量</option>${[...trafficState.live.values()].map(t => `<option value="${esc(t.id)}"${e.trafficKey === t.id ? ' selected' : ''}>${esc(t.tunnel)} @ ${esc(t.host)}</option>`).join('')}</select>`
-      : '';
+    const trOpts = trafficBindingField(e);
     pop.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center"><strong>编辑 / 剪断连线</strong><button type="button" class="btn btn-xs btn-ghost" id="pop-close">✕</button></div>
       <form id="pop-edge-form" style="display:flex;flex-direction:column;gap:7px">
         <div class="meta-line" style="font-size:.72rem">探测键：<code>${esc(e.probeKey || '纯展示连线')}</code>${list.length > 1 ? `（共 ${list.length} 条）` : ''}</div>
@@ -5703,7 +5799,7 @@
       if (target) {
         target.from = from; target.to = to;
         const tk = String(fd.get('trafficKey') || '').trim();
-        if (tk) target.trafficKey = tk; else delete target.trafficKey;
+        applyTrafficBinding(target,tk);
         saveConfig();
       }
       closeCanvasPop(); syncDiscoveredProbes(discoveredKeys, discoveredHostMap); renderAll(true);

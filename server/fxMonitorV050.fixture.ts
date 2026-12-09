@@ -47,7 +47,10 @@ try {
     edges:[{probeKey:"fx-svc-32-h17",from:"host-17",to:"host-23"},{id:"e-custom-user",from:"n-private",to:"host-12"}],
     hiddenProbes:["fx-svc-31-h23","fx-svc-33-h17"],hiddenPairs:["host-23->host-17","host-17->host-36"],settings:{autoDiscover:false,pageLayout:{hidden:["status"]}}};
   const serialized=JSON.stringify(layout);await db.setSetting("fxNetworkMonitorOriginalLayoutV1",serialized);
+  for(const offset of [20,10])await insert("host_metrics",{hostId:2,networkIn:offset===20?1000:2000,networkOut:offset===20?2000:4000,uptime:offset===20?200:210,recordedAt:new Date((now-offset)*1000)});
   const meta=await buildMetaResponse(1);
+  assert.equal(meta.native.hostTraffic.find(h=>h.hostId===2)!.inKbps,0.8);
+  assert.equal(meta.native.hostTraffic.find(h=>h.hostId===2)!.outKbps,1.6);
   assert.deepEqual(meta.native.coverage,{runtimeRules:10,endpoints:9,ruleEdges:10,boundNativeEdges:10});
   const ruleEdges=meta.topology.edges.filter((e:any)=>e.businessRules?.length);
   assert.equal(ruleEdges.length,10);assert.equal(ruleEdges.every((e:any)=>e.probeKey.startsWith("fx-rule-")),true);
@@ -101,6 +104,52 @@ try {
   const traffic=await (await fetch(base+"/api/v3/data?contexts=tunnel.traffic&after=-300",{headers:{"x-fixture-role":"admin"}})).json() as any;
   assert.ok(traffic.result.labels.some((label:string)=>label.includes("rule_202@19")));
   assert.ok(!traffic.result.labels.some((label:string)=>label.includes("rule_166@19")),"traffic must use actual runtime IDs, not parent aliases");
+  // V0.5.1: save/reload real native edge bindings, including a deliberately
+  // upstream-only reference on a visual hop. GET must preserve saved bytes.
+  const sameOriginHeaders={"x-fixture-role":"admin","content-type":"application/json","sec-fetch-site":"same-origin"};
+  const edge218=meta.topology.edges.find((e:any)=>e.businessRules?.some((r:any)=>r.id===218));
+  const boundLayout={...layout,edges:[...layout.edges,{...edge218,trafficKey:"rule_218@old host name",trafficScope:"link"},
+    {id:"e-upstream-reference",from:"host-23",to:"n-private",trafficKey:"rule_202@old host name",trafficScope:"upstream-reference"}]};
+  const save=await fetch(base+"/api/probes/topology",{method:"POST",headers:sameOriginHeaders,body:JSON.stringify(boundLayout)});
+  assert.equal(save.status,200,await save.text());
+  const savedBytes=await db.getSetting("fxNetworkMonitorOriginalLayoutV1");
+  const reloaded=await buildMetaResponse(1);
+  assert.equal(reloaded.topology.edges.find((e:any)=>e.id===edge218.id)!.trafficKey,"rule_218@host-17");
+  assert.equal(reloaded.topology.edges.find((e:any)=>e.id==="e-upstream-reference")!.trafficScope,"upstream-reference");
+  assert.deepEqual(reloaded.topology.hiddenProbes,layout.hiddenProbes);assert.deepEqual(reloaded.topology.hiddenPairs,layout.hiddenPairs);
+  assert.equal(reloaded.topology.nodes.find((n:any)=>n.id==="host-12")!.x,222);
+  assert.equal(await db.getSetting("fxNetworkMonitorOriginalLayoutV1"),savedBytes);
+  const invalid=await fetch(base+"/api/probes/topology",{method:"POST",headers:sameOriginHeaders,
+    body:JSON.stringify({...boundLayout,edges:[{...edge218,trafficKey:"rule_202@host-19",trafficScope:"link"}]})});
+  assert.equal(invalid.status,400);assert.equal(await db.getSetting("fxNetworkMonitorOriginalLayoutV1"),savedBytes);
+  // Refresh snapshot via the actual native reuse endpoint, with no additional
+  // service creation, before exercising management of the new fixture probes.
+  assert.equal((await fetch(base+"/api/probes",{method:"POST",headers:sameOriginHeaders,body:JSON.stringify({agent:"host-2",targetNodeId:"host-23",host:"fhc.2635144.xyz",port:12562,mode:"tcp_only"})})).status,200);
+  const newMeta=await buildMetaResponse(1);
+  const selected=separateCombo.probes.map(p=>newMeta.probes.find((n:any)=>n.key===p.key)!);
+  const originalId=selected[0].serviceId;
+  await insert("host_probe_service_stats",{serviceId:originalId,hostId:37,latencyMs:11,isTimeout:false,probeCount:12,probeSuccesses:12,recordedAt:new Date(now*1000)});
+  const bulk={operation:"interval",tcpInterval:45,icmpInterval:75,items:selected.map(p=>({key:p.key,configFingerprint:p.configFingerprint}))};
+  const failedPreflight=await fetch(base+"/api/probes/batch",{method:"POST",headers:sameOriginHeaders,body:JSON.stringify({...bulk,items:[bulk.items[0],{key:"fx-svc-500-h36",configFingerprint:serviceFingerprint(shared)}]})});
+  assert.equal(failedPreflight.status,409);assert.equal((await db.getHostProbeServiceById(originalId))!.isEnabled,true);
+  const batchRes=await fetch(base+"/api/probes/batch",{method:"POST",headers:sameOriginHeaders,body:JSON.stringify(bulk)});
+  assert.equal(batchRes.status,200);const batch=await batchRes.json() as any;
+  assert.equal(batch.results.length,2);assert.equal(batch.atomic,false);assert.equal(batch.historyPreserved,true);
+  assert.deepEqual(batch.results.map((r:any)=>r.probe.interval),[45,75]);
+  assert.equal((await db.getHostProbeServiceById(originalId))!.isEnabled,false);
+  assert.notEqual(batch.results[0].probe.serviceId,originalId);
+  assert.equal((await runtime.queryRaw<any>("SELECT COUNT(*) AS n FROM host_probe_service_stats WHERE serviceId=?",[originalId]))[0].n,1);
+  assert.equal((await fetch(base+"/api/probes/batch",{method:"POST",headers:{...sameOriginHeaders,"sec-fetch-site":"cross-site"},body:JSON.stringify(bulk)})).status,403);
+  assert.equal((await fetch(base+"/api/probes/batch",{method:"POST",headers:{...sameOriginHeaders,"x-fixture-role":"user"},body:JSON.stringify(bulk)})).status,403);
+  const freshBatch=await buildMetaResponse(1),replacement=freshBatch.probes.find((p:any)=>p.key===batch.results[0].probe.key)!;
+  await insert("host_probe_service_stats",{serviceId:replacement.serviceId,hostId:37,latencyMs:11,isTimeout:false,probeCount:3,probeSuccesses:3,recordedAt:new Date(now*1000)});
+  const stop=await fetch(base+"/api/probes/batch",{method:"POST",headers:sameOriginHeaders,body:JSON.stringify({operation:"disable",items:[{key:replacement.key,configFingerprint:replacement.configFingerprint}]})});
+  assert.equal(stop.status,200);assert.equal((await db.getHostProbeServiceById(replacement.serviceId))!.isEnabled,false);
+  assert.equal((await runtime.queryRaw<any>("SELECT COUNT(*) AS n FROM host_probe_service_stats WHERE serviceId=?",[replacement.serviceId]))[0].n,1);
+  const customPair=await manageFxProbe(ctx,{agent:"host-36",targetNodeId:"host-12",host:"203.0.113.12",port:22301,mode:"tcp",tcpInterval:20,icmpInterval:85,name:"separate-intervals"},allowed);
+  assert.deepEqual(customPair.probes.map(p=>p.interval),[20,85]);
+  const legacyPair=await manageFxProbe(ctx,{agent:"host-36",targetNodeId:"host-16",host:"203.0.113.16",port:22301,mode:"tcp",interval:35,name:"legacy-combined-default"},allowed);
+  assert.deepEqual(legacyPair.probes.map(p=>p.interval),[35,60],"legacy TCP interval must not override default auxiliary ICMP interval");
   console.log(JSON.stringify({runtimeRules:10,endpoints:9,nativeBoundRuleEdges:10,previouslyStaticRuleEdgesNowCovered:9,layoutPreserved:true,historyPreserved:true}));
 } finally {
   if(http)await new Promise<void>((resolve,reject)=>http!.close(e=>e?reject(e):resolve()));

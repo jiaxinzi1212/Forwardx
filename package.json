@@ -6,7 +6,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test:fx-monitor": "node --import tsx --test server/fxMonitorNative.test.ts server/fxMonitorV050.test.ts server/fxMonitorFrontend.test.ts server/urlProbe.test.ts server/hostProbeHealth.test.ts client/src/components/plugins/fxNetworkMonitorModel.test.ts client/src/components/plugins/fxNetworkMonitorV3Model.test.ts",
+    "test:fx-monitor": "node --import tsx --test server/fxMonitorNative.test.ts server/fxMonitorV051.test.ts server/fxMonitorV050.test.ts server/fxMonitorFrontend.test.ts server/urlProbe.test.ts server/hostProbeHealth.test.ts client/src/components/plugins/fxNetworkMonitorModel.test.ts client/src/components/plugins/fxNetworkMonitorV3Model.test.ts",
     "test:user-entry": "node --import tsx --test server/userImpersonation.test.ts client/src/lib/userImpersonation.test.ts",
     "test:themes": "node --import tsx --test server/themes.test.ts server/themePackage.test.ts server/themeDownload.test.ts server/themeUpload.test.ts shared/themeViews.test.ts client/src/lib/managedTheme.test.ts client/src/components/themes/ThemeBlocks.test.tsx",
     "themes:package": "node --import tsx scripts/package-themes.ts",

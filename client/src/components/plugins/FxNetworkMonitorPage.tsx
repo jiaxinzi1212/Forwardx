@@ -2,7 +2,7 @@ export default function FxNetworkMonitorPage() {
   return (
     <iframe
       title="FX Network Monitor · ForwardX"
-      src="/fx-network-monitor/index.html?__forwardx_embed=1&v=0.5.0"
+      src="/fx-network-monitor/index.html?__forwardx_embed=1&v=0.5.1"
       className="block h-[calc(100dvh-64px)] min-h-[680px] w-full border-0 bg-background"
       loading="eager"
       referrerPolicy="same-origin"
