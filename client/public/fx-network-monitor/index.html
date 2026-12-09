@@ -1357,6 +1357,11 @@
   }
   let pageEditMode = false;
 
+  function orderForwardxNodes(nodes) {
+    const roles = {user:0, entry:1, relay:2, exit:3};
+    return nodes.sort((a,b) => (roles[a.role] ?? 3) - (roles[b.role] ?? 3));
+  }
+
   function normalizeConfig(parsed) {
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.nodes) || !Array.isArray(parsed.edges)) return null;
     const rawSet = (parsed.settings && typeof parsed.settings === 'object') ? parsed.settings : {};
@@ -1388,6 +1393,7 @@
       if (Number.isFinite(n.y)) item.y = Math.max(-4000, Math.min(8000, Math.round(n.y)));
       nodes.push(item);
     }
+    if (forwardxEmbed) orderForwardxNodes(nodes);
     const seenEdgeIds = new Set(), edges = [];
     for (const e of parsed.edges.slice(0, 128)) {
       if (!e || typeof e !== 'object') continue;
@@ -1454,24 +1460,43 @@
   }
 
   let topoSaveTimer = null, topoSavePending = false, lastServerTopoSig = '', topologyEditGeneration = 0;
+  let topologySaveQueue = Promise.resolve();
   function pushTopologyToServer() {
     if (!isAdminUnlocked() || standalone || demoMode || hashPreviewMode || !probeMgr.token) return;
     topoSavePending = true;
     const generation = ++topologyEditGeneration;
     clearTimeout(topoSaveTimer);
-    topoSaveTimer = setTimeout(async () => {
-      try {
-        const clean = normalizeConfig(config);
-        if (!clean) return;
-        const payload = JSON.stringify(clean);
-        const res = await fetch('/api/probes/topology', {
-          method:'POST', headers:{'Content-Type':'application/json', ...apiAuthHeaders()}, body:payload
-        });
-        if (res.ok && generation === topologyEditGeneration) lastServerTopoSig = payload;
-      } catch {} finally { if (generation === topologyEditGeneration) topoSavePending = false; }
+    topoSaveTimer = setTimeout(() => {
+      const clean = normalizeConfig(config);
+      if (!clean) { if (generation === topologyEditGeneration) topoSavePending = false; return; }
+      const payload = JSON.stringify(clean);
+      topologySaveQueue = topologySaveQueue.then(async () => {
+        if (generation !== topologyEditGeneration) return;
+        try {
+          const res = await fetch('/api/probes/topology', {
+            method:'POST', headers:{'Content-Type':'application/json', ...apiAuthHeaders()}, body:payload
+          });
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          if (generation === topologyEditGeneration) {
+            lastServerTopoSig = payload;
+            topoSavePending = false;
+          }
+        } catch (error) {
+          // Keep the local draft authoritative after a failed save instead of
+          // silently replacing it with the last server layout.
+          if (generation === topologyEditGeneration) {
+            if (forwardxEmbed) {
+              console.warn('ForwardX layout save failed', error);
+              const retry = window.confirm('拓扑保存失败，当前修改已保留在浏览器。是否重试保存？');
+              if (retry) pushTopologyToServer();
+            } else topoSavePending = false;
+          }
+        }
+      });
     }, 300);
   }
   function saveConfig(syncServer = true) {
+    if (forwardxEmbed) orderForwardxNodes(config.nodes);
     if (!hashPreviewMode) try { localStorage.setItem(STORAGE_KEY, JSON.stringify(config)); } catch {}
     if (syncServer) pushTopologyToServer();
   }
@@ -1599,7 +1624,8 @@
       serverMeta.probes = new Map((data.probes || []).map(p => [p.key, p]));
       let topoChanged = false;
       const hasHashCfg = /(?:^#|&)cfg=[A-Za-z0-9_-]+/.test(location.hash || '');
-      if (data.topology && !hasHashCfg && !topoSavePending && generation === topologyEditGeneration) {
+      if (data.topology && !hasHashCfg && !topoSavePending && generation === topologyEditGeneration &&
+          !(forwardxEmbed && (editingItem || canvasEditMode))) {
         const srvTopo = normalizeConfig(data.topology);
         if (srvTopo) {
           const srvSig = JSON.stringify(srvTopo);
@@ -1658,7 +1684,7 @@
     });
     for (const nid of touched) {
       if (!config.edges.some(e => e.from === nid || e.to === nid)) {
-        config.nodes = config.nodes.filter(n => n.id !== nid);
+        if (!forwardxEmbed) config.nodes = config.nodes.filter(n => n.id !== nid);
       }
     }
     if (changed) saveConfig();
@@ -1714,7 +1740,7 @@
       });
       if (config.edges.length !== beforeLen) {
         for (const nid of dropped) {
-          if (!config.edges.some(e => e.from === nid || e.to === nid)) config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
+          if (!forwardxEmbed && !config.edges.some(e => e.from === nid || e.to === nid)) config.nodes = config.nodes.filter(n => n.id !== nid || n.role === 'entry');
         }
         healed = true;
       }
@@ -2494,9 +2520,10 @@
       const node = nodes.find(n => n.id === id);
       // In ForwardX, a monitoring probe can point backwards. It must not
       // turn an explicitly classified entry into a downstream destination.
-      if (forwardxEmbed && node?.role === "entry") {
-        const entryRank = hasUsers ? 1 : 0;
-        visiting.delete(id); rank.set(id, entryRank); return entryRank;
+      if (forwardxEmbed) {
+        const roles = {user:0, entry:1, relay:2, exit:3};
+        const fixedRank = roles[node?.role] ?? 3;
+        visiting.delete(id); rank.set(id, fixedRank); return fixedRank;
       }
       const parents = inMap.get(id) || [];
       let r = 0;
@@ -4246,7 +4273,7 @@
             <div class="ed-item-sub">${esc(n.subtitle || '无备注')}</div>
           </div>
           <div style="display:flex;gap:4px">
-            ${n.auto ? '' : `<button type="button" class="btn btn-xs" data-move-node="${esc(n.id)}" data-dir="-1" title="上移"${idx === 0 ? ' disabled' : ''}>↑</button><button type="button" class="btn btn-xs" data-move-node="${esc(n.id)}" data-dir="1" title="下移"${idx >= config.nodes.length - 1 ? ' disabled' : ''}>↓</button>`}
+            ${n.auto ? '' : `<button type="button" class="btn btn-xs" data-move-node="${esc(n.id)}" data-dir="-1" title="上移"${idx === 0 || (forwardxEmbed && allNodes[idx-1]?.role !== n.role) ? ' disabled' : ''}>↑</button><button type="button" class="btn btn-xs" data-move-node="${esc(n.id)}" data-dir="1" title="下移"${idx >= config.nodes.length - 1 || (forwardxEmbed && allNodes[idx+1]?.role !== n.role) ? ' disabled' : ''}>↓</button>`}
             <button type="button" class="btn btn-xs" data-edit-node="${esc(n.id)}">改</button>
             ${n.auto ? '' : `<button type="button" class="btn btn-xs btn-danger" data-del-node="${esc(n.id)}">删</button>`}
           </div>
@@ -4650,7 +4677,12 @@
       const i = config.nodes.findIndex(n => n.id === btn.dataset.moveNode);
       const j = i + Number(btn.dataset.dir);
       if (i < 0 || j < 0 || j >= config.nodes.length) return;
+      if (forwardxEmbed && config.nodes[i].role !== config.nodes[j].role) return;
       [config.nodes[i], config.nodes[j]] = [config.nodes[j], config.nodes[i]];
+      if (forwardxEmbed) {
+        delete config.nodes[i].x; delete config.nodes[i].y;
+        delete config.nodes[j].x; delete config.nodes[j].y;
+      }
       saveConfig(); renderEditor(); renderAll(true);
     });
     host.querySelectorAll('[data-move-edge]').forEach(btn => btn.onclick = () => {
@@ -4752,6 +4784,10 @@
       };
       const idx = config.edges.findIndex(e => e.id === id);
       if (idx >= 0) config.edges[idx] = payload; else config.edges.push(payload);
+      if (forwardxEmbed) {
+        config.hiddenPairs = (config.hiddenPairs || []).filter(pair => pair !== from + '->' + to);
+        if (pk) config.hiddenProbes = (config.hiddenProbes || []).filter(key => key !== pk);
+      }
       saveConfig(); editingItem = null;
       syncDiscoveredProbes(discoveredKeys);
       renderEditor(); renderAll(true);

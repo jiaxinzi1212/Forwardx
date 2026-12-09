@@ -166,7 +166,7 @@ function mergeSavedLayout(nodes: any[], settings: any, saved: any) {
       if (id) savedNodes.set(id, item);
     }
   }
-  const mergedNodes = nodes.map((node) => {
+  const mergedNativeNodes = nodes.map((node) => {
     const previous = savedNodes.get(node.id);
     if (!previous) return node;
     const merged = { ...node };
@@ -178,6 +178,29 @@ function mergeSavedLayout(nodes: any[], settings: any, saved: any) {
     if (typeof previous.subtitle === "string") merged.subtitle = text(previous.subtitle, 96);
     return merged;
   });
+  // Layout nodes are display metadata, not registered ForwardX hosts.
+  // Retain user-created nodes and the saved ordering; append newly discovered
+  // native nodes without moving previously arranged nodes.
+  const byId = new Map<string, any>(mergedNativeNodes.map(node => [node.id, node]));
+  const mergedNodes: any[] = [];
+  const seen = new Set<string>();
+  for (const [id, previous] of savedNodes) {
+    let node = byId.get(id);
+    if (!node && /^n-[a-z0-9-]+$/i.test(id)) {
+      node = { id, name: text(previous.name || id, 48),
+        role: ["user", "entry", "relay", "exit"].includes(previous.role) ? previous.role : "user",
+        flag: text(previous.flag || "OTHER", 8), subtitle: text(previous.subtitle, 80),
+        trafficHost: "__none__" };
+      if (typeof previous.x === "number" && Number.isFinite(previous.x)) node.x = previous.x;
+      if (typeof previous.y === "number" && Number.isFinite(previous.y)) node.y = previous.y;
+    }
+    if (node && !seen.has(id)) { mergedNodes.push(node); seen.add(id); }
+  }
+  for (const node of mergedNativeNodes) {
+    if (!seen.has(node.id)) mergedNodes.push(node);
+  }
+  const roles: Record<string, number> = { user: 0, entry: 1, relay: 2, exit: 3 };
+  mergedNodes.sort((a, b) => (roles[a.role] ?? 3) - (roles[b.role] ?? 3));
   return {
     version: 2,
     nodes: mergedNodes,
@@ -402,6 +425,15 @@ async function buildMetaResponse() {
         probeKey: probe.key, ipMask: probe.ipMask });
     }
   }
+  // A user-side visual hop has no fabricated probe/traffic values. Native
+  // probes and forwarding rules remain authoritative for actual measurements.
+  for (const edge of savedEdges) {
+    if (edge.probeKey || !/^e-[a-z0-9-]+$/i.test(edge.id || "") ||
+        !validNodes.has(edge.from) || !validNodes.has(edge.to) || edge.from === edge.to ||
+        !(String(edge.from).startsWith("n-") || String(edge.to).startsWith("n-")) ||
+        isHidden(edge) || edges.some(e => e.id === edge.id)) continue;
+    edges.push({ id: edge.id, from: edge.from, to: edge.to, ipMask: "仅拓扑展示" });
+  }
   const topology = {
     version: 2,
     nodes: mergedNodes,
@@ -568,7 +600,7 @@ function layoutBody(req: Request) {
   const rawNodes = Array.isArray(body.nodes) ? body.nodes : [];
   const nodes = rawNodes.slice(0, 256).flatMap((node: any) => {
     const id = text(node?.id, 64);
-    if (!id) return [];
+    if (!/^[A-Za-z0-9._-]{1,64}$/.test(id)) return [];
     const result: any = { id };
     if (Number.isFinite(Number(node.x))) result.x = Math.max(-20_000, Math.min(20_000, Number(node.x)));
     if (Number.isFinite(Number(node.y))) result.y = Math.max(-20_000, Math.min(20_000, Number(node.y)));
@@ -582,8 +614,14 @@ function layoutBody(req: Request) {
   const edges = (Array.isArray(body.edges) ? body.edges : []).slice(0, 128).flatMap((edge: any) => {
     const probeKey = text(edge?.probeKey, 64);
     const from = text(edge?.from, 64), to = text(edge?.to, 64);
-    if (!/^fx-svc-\d+-h\d+$/.test(probeKey) || !/^host-\d+$/.test(from) || !/^host-\d+$/.test(to) || from === to) return [];
-    return [{ probeKey, from, to }];
+    if (from === to) return [];
+    if (/^fx-svc-\d+-h\d+$/.test(probeKey) && /^host-\d+$/.test(from) && /^host-\d+$/.test(to)) return [{ probeKey, from, to }];
+    const id = text(edge?.id, 64);
+    if (!probeKey && /^e-[a-z0-9-]+$/i.test(id) &&
+        /^(?:host-\d+|n-[a-z0-9-]+)$/i.test(from) &&
+        /^(?:host-\d+|n-[a-z0-9-]+)$/i.test(to) &&
+        (from.startsWith("n-") || to.startsWith("n-"))) return [{ id, from, to }];
+    return [];
   });
   const hiddenProbes = Array.isArray(body.hiddenProbes) ? Array.from(new Set(body.hiddenProbes.slice(0, 512).map((key: unknown) => text(key, 64)).filter((key: string) => /^[A-Za-z0-9._-]+$/.test(key)))) : [];
   const hiddenPairs = Array.isArray(body.hiddenPairs) ? Array.from(new Set(body.hiddenPairs.slice(0, 512).map((pair: unknown) => text(pair, 130)).filter((pair: string) => /^[A-Za-z0-9._-]{1,64}->[A-Za-z0-9._-]{1,64}$/.test(pair)))) : [];
