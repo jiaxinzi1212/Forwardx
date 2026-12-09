@@ -36,7 +36,7 @@ test("actual embedded UI renders per-port native sources, Agent status and safe 
     const scripts=[...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]).filter(x=>x.includes('function getProbeStatus'));
     assert.equal(scripts.length,1);
     const source=scripts[0];const at=source.lastIndexOf('})();');
-    w.eval(source.slice(0,at)+`window.__fxTest={renderAll,renderEditor,openEdgeDetail,resolveEdgeTraffic,getProbeStatus,edgeGroupMetrics,applyNativeProbeResult,computeGlobalTraffic,trafficBindingField,applyTrafficBinding,normalizeConfig,enumerateChainRoutes,getConfig:()=>config,getProbes:()=>serverMeta.probes,setEdgeEditor:key=>{editorTab='edges';editingItem={kind:'edge',data:{...config.edges.find(e=>e.probeKey===key)}};},setEditor:()=>{editorTab='userping';probeMgr.status='ready';probeMgr.agents=serverMeta.agents;probeMgr.probes=[...serverMeta.probes.values()];}};`+source.slice(at));
+    w.eval(source.slice(0,at)+`window.__fxTest={renderAll,renderEditor,openEdgeDetail,resolveEdgeTraffic,getProbeStatus,edgeGroupMetrics,applyNativeProbeResult,computeGlobalTraffic,trafficBindingField,applyTrafficBinding,normalizeConfig,enumerateChainRoutes,getTrafficChartKey:()=>trafficChartState.key,getConfig:()=>config,getProbes:()=>serverMeta.probes,setEdgeEditor:key=>{editorTab='edges';editingItem={kind:'edge',data:{...config.edges.find(e=>e.probeKey===key)}};},setEditor:()=>{editorTab='userping';probeMgr.status='ready';probeMgr.agents=serverMeta.agents;probeMgr.probes=[...serverMeta.probes.values()];}};`+source.slice(at));
     await new Promise<void>(resolve=>setImmediate(resolve));
     const h=w.__fxTest;assert.ok(h);
     h.renderAll(true);
@@ -52,6 +52,12 @@ test("actual embedded UI renders per-port native sources, Agent status and safe 
     h.openEdgeDetail('host-2->host-23',probes[0].key);
     assert.match(w.document.getElementById('detail-body').textContent,/参考流量（非本链路实测）/);
     h.applyTrafficBinding(rule,'');
+    data.native.ruleTraffic.push({key:'rule_2@Source',ruleId:2,inKbps:7,outKbps:11,latestAt:now-10});
+    rule.trafficKeys=['rule_1@Source','rule_2@Source'];
+    h.openEdgeDetail('host-2->host-23',probes[0].key);
+    w.document.querySelector('[data-select-traffic="rule_2@Source"]').click();
+    assert.equal(h.getTrafficChartKey(),'rule_2@Source','the selected rule must control both live values and chart');
+    rule.trafficKeys=['rule_1@Source'];data.native.ruleTraffic.pop();
     h.setEditor();h.renderEditor();
     const form=w.document.getElementById('backend-probe-form');
     assert.equal(form.querySelector('[name="tcpInterval"]').value,'30');

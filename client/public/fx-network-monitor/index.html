@@ -3776,7 +3776,7 @@
       body.innerHTML=renderNativeDetails(groupEdgesList,from,to,currentEdge);
       detailChartState.key=currentEdge.probeKey;bindDetailChartEvents();drawDetailChart();
       const tr=resolveEdgeTraffic(groupEdgesList,from,to);
-      if(tr){trafficChartState.key=tr.key;bindTrafficChartEvents();if(!trafficState.history.size)void fetchTrafficHistory(range).then(()=>drawTrafficChart());drawTrafficChart();}
+      if(tr){trafficChartState.key=tr.choices.some(c=>c.key===activeSelection.trafficKey)?activeSelection.trafficKey:tr.key;bindTrafficChartEvents();if(!trafficState.history.size)void fetchTrafficHistory(range).then(()=>drawTrafficChart());drawTrafficChart();}
       body.scrollTop=prevScroll;return;
     }
     if (!currentEdge.probeKey) {
