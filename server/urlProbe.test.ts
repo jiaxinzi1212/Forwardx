@@ -31,11 +31,17 @@ test("MySQL and PostgreSQL upgrades add URL probe fields with safe defaults", as
     const queries: string[] = [];
     const pool = {
       ...(kind === "mysql" ? { getConnection() { throw new Error("not used"); } } : {}),
-      async query(sql: string) {
+      async query(sql: string, params?: any[]) {
         queries.push(sql);
         if (kind === "mysql" && sql.startsWith("SHOW COLUMNS")) {
           const table = sql.match(/`([^`]+)`/)![1];
           return [getDatabaseTableDefs().find(def => def.name === table)!.columns.filter(column => table !== "host_probe_services" || !fields.includes(column.name)).map(column => ({ Field: column.name, Type: column.type })), []];
+        }
+        if (kind === "postgresql" && sql.includes("pg_catalog.pg_attribute")) {
+          const names = new Set<string>(params?.[0] || getDatabaseTableDefs().map(table => table.name));
+          return { rows: getDatabaseTableDefs().filter(table => names.has(table.name)).flatMap(table => table.columns
+            .filter(column => table.name !== "host_probe_services" || !fields.includes(column.name))
+            .map(column => ({ table_name: table.name, column_name: column.name }))) };
         }
         return kind === "mysql" ? [[], []] : { rows: [] };
       },
@@ -43,7 +49,8 @@ test("MySQL and PostgreSQL upgrades add URL probe fields with safe defaults", as
     };
     await ensureDatabaseSchema(pool as any);
     const quote = kind === "mysql" ? "`" : '"';
-    for (const field of fields) assert.ok(queries.some(sql => sql.startsWith(`ALTER TABLE ${quote}host_probe_services${quote} ADD COLUMN ${quote}${field}${quote}`)), `${kind} upgrades ${field}`);
+    const add = kind === "postgresql" ? "ADD COLUMN IF NOT EXISTS" : "ADD COLUMN";
+    for (const field of fields) assert.ok(queries.some(sql => sql.startsWith(`ALTER TABLE ${quote}host_probe_services${quote} ${add} ${quote}${field}${quote}`)), `${kind} upgrades ${field}`);
   }
 });
 

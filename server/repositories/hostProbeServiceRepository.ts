@@ -71,6 +71,7 @@ function normalizeSortOrder(value: unknown) {
 function normalizeServiceInput(input: HostProbeServiceInput): InsertHostProbeService {
   const method = normalizeHostProbeMethod(input.method);
   const hostScope = input.hostScope === "exclude" || input.hostScope === "specific" ? input.hostScope : "all";
+  const timestamp = nowDate();
   const payload = {
     name: input.name.trim(),
     method,
@@ -85,8 +86,8 @@ function normalizeServiceInput(input: HostProbeServiceInput): InsertHostProbeSer
     intervalSeconds: normalizeIntervalSeconds(input.intervalSeconds),
     isEnabled: input.isEnabled !== false,
     userId: input.userId,
-    createdAt: nowDate(),
-    updatedAt: nowDate(),
+    createdAt: timestamp,
+    updatedAt: timestamp,
   } as InsertHostProbeService;
   if (input.sortOrder !== undefined) (payload as any).sortOrder = normalizeSortOrder(input.sortOrder);
   return payload;

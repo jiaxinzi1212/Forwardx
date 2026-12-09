@@ -1607,13 +1607,18 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
 
     const expectedServices = serviceResults.length > 0 ? await db.getHostProbeTasksForHost(Number(host.id)) as any[] : [];
     const expectedServiceById = new Map(expectedServices.map((service: any) => [Number(service.serviceId), service]));
+    const acceptedServiceResults: typeof serviceResults = [];
     const serviceStats = serviceResults.flatMap((report) => {
       const serviceId = Number(report.serviceId || 0);
       const expected = expectedServiceById.get(serviceId) as any;
       if (!expected) return [];
+      // An in-flight ping from the previous configuration must not enter a
+      // TCP service's history or health automation after an in-place edit.
+      if (report.method && report.method !== expected.method) return [];
       if (expected.method === "url" ? !matchesUrlProbeReport(report, expected) : report.method === "url") return [];
       if (report.targetIp && !sameProbeTarget(report.targetIp, expected.targetIp)) return [];
       if (report.targetPort && Number(report.targetPort) !== Number(expected.targetPort || 0)) return [];
+      acceptedServiceResults.push(report);
       return [{
         serviceId,
         hostId: host.id,
@@ -1625,7 +1630,7 @@ agentRouter.post("/api/agent/tcping", async (req: Request, res: Response) => {
     });
     if (serviceStats.length > 0) {
       await db.insertHostProbeServiceStats(serviceStats);
-      void observeProbeHealth(host, serviceResults).catch(() => console.warn(`[ChinaHealth] observation failed host=${host.id}`));
+      void observeProbeHealth(host, acceptedServiceResults).catch(() => console.warn(`[ChinaHealth] observation failed host=${host.id}`));
     }
 
     const reportedRuleRows = await db.getForwardRulesByIds(results.map((report) => Number(report.ruleId || 0))) as any[];

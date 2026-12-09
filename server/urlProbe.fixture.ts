@@ -63,6 +63,12 @@ try {
   await admin.updateProbeService({ ...input, id, isEnabled: false });
   assert.equal((await db.getHostProbeTasksForHost(1)).some((task: any) => task.serviceId === id), false);
   await admin.updateProbeService({ ...input, id, isEnabled: true });
+  const tcpService = await admin.createProbeService({ name: "Method identity fixture", method: "tcping", targetIp: "1.1.1.1", targetPort: 443, hostScope: "specific", hostIds: [1] });
+  const tcpRows = async () => (await runtime.queryRaw<any>("SELECT COUNT(*) AS count FROM host_probe_service_stats WHERE serviceId = ?", [tcpService.id]))[0].count;
+  await post({ serviceId: tcpService.id, method: "ping", targetIp: "1.1.1.1", targetPort: 0, latencyMs: 12, isTimeout: false, probeCount: 5, probeSuccesses: 5 });
+  assert.equal(await tcpRows(), 0, "stale ICMP must not contaminate a current TCP configuration");
+  await post({ serviceId: tcpService.id, method: "tcping", targetIp: "1.1.1.1", targetPort: 443, latencyMs: 12, isTimeout: false, probeCount: 3, probeSuccesses: 3 });
+  assert.equal(await tcpRows(), 1);
   service = (await db.getHostProbeServiceById(id))!; assert.equal(service.targetUrl, input.targetUrl);
   await admin.deleteProbeService({ id }); assert.equal(await count(), 0); assert.equal(await db.getHostProbeServiceById(id), null);
 } finally {

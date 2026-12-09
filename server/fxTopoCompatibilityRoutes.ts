@@ -3,6 +3,10 @@ import { createContext } from "./_core/context";
 import * as db from "./db";
 import { hostsRouter } from "./routers/hosts";
 import { buildTopology, hostOnline, type NodeAlias } from "../shared/fxNetworkMonitorModel";
+import { address, exclusiveTopologyService, linkHealth, nativeRuleMeasurements, runtimeRuleProbes, seconds, serviceApplies, serviceFingerprint, serviceMeasurement, ruleTraffic, validProbeObservation } from "./fxMonitorNativeModel";
+import { readFxMonitorRows } from "./repositories/fxMonitorRepository";
+import { hostNetworkSpeed } from "../shared/hostNetworkSpeed";
+import { manageFxProbe, disableFxProbe, FxProbeError } from "./fxMonitorProbeManagement";
 
 const LAYOUT_SETTING_KEY = "fxNetworkMonitorOriginalLayoutV1";
 const TOPO_PROBE_PREFIX = "[FX拓扑] ";
@@ -39,6 +43,10 @@ type ProbeSnapshot = {
   hostById: Map<number, any>;
   hostNameById: Map<number, string>;
   ruleIds: number[];
+  runtimeRules: any[];
+  nativeProbes: any[];
+  ruleTraffic: any[];
+  hostTraffic: any[];
 };
 
 let snapshotCache: { expiresAt: number; value: Promise<ProbeSnapshot> } | null = null;
@@ -142,8 +150,10 @@ function serviceKey(serviceId: number, hostId: number) {
 
 function buildServiceTargetNode(service: any, snapshotNodes: any[], hostById: Map<number, any>) {
   const target = normalizeAddress(service?.targetIp);
+  const alias = DEFAULT_NODE_ALIASES.find(item => item.addresses.map(normalizeAddress).includes(target));
   const modelNode = snapshotNodes.find((node) => {
     if (normalizeAddress(node.address) === target) return true;
+    if (alias && normalizeAddress(node.name) === normalizeAddress(alias.name)) return true;
     const host = number(node.hostId) > 0 ? hostById.get(number(node.hostId)) : null;
     return hostAddressCandidates(host).includes(target);
   });
@@ -214,20 +224,36 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
   if (snapshotCache && snapshotCache.expiresAt > now) return snapshotCache.value;
 
   const value = (async () => {
-    const [hosts, rules, groups, services] = await Promise.all([
+    const [hosts, rules, groups, services, runtimeRules] = await Promise.all([
       db.getHostOptions(),
       db.getForwardRules(),
       db.getForwardGroupOptions(),
       db.getHostProbeServices(),
+      db.getForwardRulesForAgent(),
     ]);
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const nativeEndpoints = runtimeRuleProbes(runtimeRules);
+    const nativeRules = nativeEndpoints.flatMap(p => p.rules);
+    const servicePairs=services.flatMap((s:any)=>hosts.filter((h:any)=>serviceApplies(s,number(h.id)))
+      .map((h:any)=>({id:s.id,hostId:h.id,updatedAt:s.createdAt})));
+    const [ruleRows, trafficRows, hostMetrics, serviceRows] = await Promise.all([
+      readFxMonitorRows("tcping_stats", nativeRules.map(r => ({ ...r, updatedAt: new Date(r.since * 1000) })), nowSeconds - 1800),
+      readFxMonitorRows("traffic_stats", runtimeRules, nowSeconds - 1800, 3),
+      db.getLatestHostMetricRows(hosts.map((h: any) => Number(h.id))),
+      readFxMonitorRows("host_probe_service_stats", servicePairs, nowSeconds - 1800),
+    ]);
+    const nativeProbes = nativeRuleMeasurements(nativeEndpoints, ruleRows, nowSeconds);
     const serviceIds = services.map((service: any) => number(service.id)).filter((id: number) => id > 0);
     const series = serviceIds.length
       ? await db.getHostProbeServiceSeries({ serviceIds, hours: 1, limit: 20_000 })
       : [];
+    // Concrete children are authoritative. Passing template group expansion
+    // here would duplicate failover members and discard child endpoint changes.
+    const renderingRules = runtimeRules.filter((r: any) => !r.isForwardGroupTemplate && !r.pendingDelete);
     const model = buildTopology(
       hosts,
-      rules,
-      groups,
+      renderingRules,
+      [],
       services,
       series,
       Date.now(),
@@ -273,7 +299,8 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
       const candidates = services.filter((service: any) => {
         if (!serviceAppliesToHost(service, sourceHostId)) return false;
         if (!targetCandidates.has(normalizeAddress(service.targetIp))) return false;
-        if (service.method === "tcping" && number(edge.targetPort) > 0 && number(service.targetPort) !== number(edge.targetPort)) return false;
+        if (service.method === "tcping" && (number(service.targetPort) !== number(edge.targetPort)
+          || normalizeAddress(service.targetIp) !== normalizeAddress(renderingRules.find((r: any) => number(r.id) === number(edge.ruleId))?.targetIp))) return false;
         return service.method === "tcping" || service.method === "ping";
       });
       return candidates.find((service: any) => service.method === "tcping")
@@ -288,14 +315,22 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
       const targetNode = publicNodeById.get(targetId);
       const selectedService = serviceForEdge(edge);
       const sourceHostId = number(sourceNode?.hostId);
+      const concrete = renderingRules.find((r: any) => number(r.id) === number(edge.ruleId));
+      const children = runtimeRules.filter((r: any) => number(r.hostId) === sourceHostId
+        && number(r.id) === number(edge.ruleId) && text(r.protocol) === text(concrete?.protocol)
+        && number(r.targetPort) === number(edge.targetPort) && address(r.targetIp) === address(concrete?.targetIp));
+      const native = nativeProbes.find(p => p.rules.some((r: any) => children.some((c: any) => number(c.id) === r.id)));
+      const trafficKeys = children.map((r: any) => `rule_${number(r.id)}@${text(sourceNode?.name)}`);
       return {
-        id: safeId(edge.id),
+        id: safeId(`rule:${number(concrete?.forwardGroupRuleId || edge.ruleId)}:host:${sourceHostId}:hop:0`),
         from: sourceId,
         to: targetId,
-        ...(selectedService && sourceHostId ? { probeKey: serviceKey(number(selectedService.id), sourceHostId) } : {}),
+        ...(native ? { probeKey: native.key } : selectedService && sourceHostId ? { probeKey: serviceKey(number(selectedService.id), sourceHostId) } : {}),
+        businessRules: children.map((r: any) => ({ id: number(r.id), sourcePort: number(r.sourcePort), targetIp: text(r.targetIp), targetPort: number(r.targetPort), protocol: text(r.protocol) })),
+        trafficKeys,
         ipMask: maskAddress(targetNode?.address),
         trafficHost: text(sourceNode?.name),
-        trafficKey: `rule_${number(edge.trafficRuleId || edge.ruleId)}@${text(sourceNode?.name)}`,
+        trafficKey: trafficKeys.length === 1 ? trafficKeys[0] : undefined,
         warnMs: undefined,
         badMs: undefined,
       };
@@ -343,11 +378,28 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
           hostId,
           targetNodeId: nodeIdByModelId.get(targetNode.id) || null,
           topologyCreated: text(service.name).startsWith(TOPO_PROBE_PREFIX),
+          source: service.method === "ping" ? "independent-icmp" : "independent-tcp",
+          method: service.method,
+          targetIp: service.targetIp,
+          targetPort: service.targetPort,
+        businessMatched: service.method === "tcping" && runtimeRules.some((r: any) => !r.isForwardGroupTemplate && r.isEnabled && r.isRunning && !r.pendingDelete &&
+            ["tcp", "both"].includes(r.protocol) && ((number(r.hostId) === hostId && address(r.targetIp) === address(service.targetIp) && number(r.targetPort) === number(service.targetPort))
+              || (number(r.hostId) === number(targetNode.hostId) && number(r.sourcePort) === number(service.targetPort)))),
+          measurement: serviceMeasurement(service, hostId, serviceRows, nowSeconds),
+          configFingerprint: serviceFingerprint(service),
+          managed: exclusiveTopologyService(service, number(service.userId), hostId),
         });
       }
     }
 
-    const ruleIds = Array.from(new Set(model.edges.map((edge: any) => number(edge.trafficRuleId || edge.ruleId)).filter((id: number) => id > 0)));
+    for (const p of nativeProbes) {
+      const targetNode = buildServiceTargetNode(p, model.nodes, hostById);
+      Object.assign(p, { agent: `host-${p.hostId}`, name: `${text(targetNode.name)} TCP ${p.targetPort}`,
+        host: p.targetIp, port: p.targetPort, enabled: true, managed: false, businessMatched: true,
+        targetNodeId: nodeIdByModelId.get(targetNode.id) || null, topologyCreated: true });
+      probes.push(p);
+    }
+    const ruleIds = runtimeRules.filter((r: any) => !r.pendingDelete && !r.isForwardGroupTemplate).map((r: any) => number(r.id));
     return {
       generatedAt: Date.now(),
       hosts,
@@ -366,6 +418,19 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
       hostById,
       hostNameById,
       ruleIds,
+      runtimeRules,
+      nativeProbes,
+      ruleTraffic: runtimeRules.flatMap((r: any) => {
+        const traffic = ruleTraffic(trafficRows, number(r.id), number(r.hostId), nowSeconds);
+        return traffic ? [{ ...traffic, key: `rule_${number(r.id)}@${hostNameById.get(number(r.hostId))}` }] : [];
+      }),
+      hostTraffic: hosts.map((h: any) => {
+        const metric = hostMetrics.find((m: any) => number(m.hostId) === number(h.id));
+        const speed = hostNetworkSpeed(metric, undefined, { isOnline: hostOnline(h) !== false });
+        return { hostId: number(h.id), host: hostNameById.get(number(h.id)), source: "原生host_metrics整机速率", scope: "host",
+          inKbps: speed.in === null ? null : speed.in * 8 / 1000, outKbps: speed.out === null ? null : speed.out * 8 / 1000,
+          latestAt: metric ? seconds((metric as any).networkRecordedAt ?? metric.recordedAt) : null };
+      }),
     };
   })();
 
@@ -394,7 +459,7 @@ function savedLayoutFromSetting(value: unknown) {
   }
 }
 
-async function buildMetaResponse() {
+export async function buildMetaResponse(userId = 0) {
   const snapshot = await loadSnapshot();
   const saved = savedLayoutFromSetting(await db.getSetting(LAYOUT_SETTING_KEY));
   const mergedNodes = mergeSavedLayout(snapshot.nodes, {}, saved).nodes;
@@ -417,7 +482,9 @@ async function buildMetaResponse() {
     if (!probe.topologyCreated && !savedLink) continue;
     if (isHidden({ from: probe.agent, to: probe.targetNodeId, probeKey: probe.key })) continue;
     if (edges.some(edge => edge.probeKey === probe.key && edge.from === probe.agent && edge.to === probe.targetNodeId)) continue;
-    const emptyRule = edges.find(edge => !edge.probeKey && edge.from === probe.agent && edge.to === probe.targetNodeId);
+    const emptyRule = edges.find(edge => !edge.probeKey && edge.from === probe.agent && edge.to === probe.targetNodeId
+      && probe.businessMatched && (edge as any).businessRules?.some((r: any) => number(r.targetPort) === number(probe.targetPort)
+        && address(r.targetIp) === address(probe.targetIp)));
     if (emptyRule) {
       emptyRule.probeKey = probe.key;
     } else {
@@ -442,10 +509,25 @@ async function buildMetaResponse() {
     hiddenPairs,
     settings: { autoDiscover: true, ...(saved.settings && typeof saved.settings === "object" ? saved.settings : {}) },
   };
+  const visibleProbes = snapshot.probes.filter(p => !hiddenProbeSet.has(p.key) && !hiddenPairSet.has(p.agent + "->" + p.targetNodeId));
+  const links = [...new Set(edges.map(e => e.from + "->" + e.to))].map(pair => {
+    const linked = edges.filter(e => e.from + "->" + e.to === pair);
+    const related = visibleProbes.filter(p => p.agent + "->" + p.targetNodeId === pair);
+    const business = linked.some((e: any) => e.businessRules?.length);
+    // One measurement per endpoint, even when multiple rules refer to it.
+    return { pair, ...linkHealth(related, business), probeKeys: related.map(p => p.key) };
+  });
+  const withoutRows = (m: any) => { if (!m) return m; const { rows, ...summary } = m; return summary; };
   return {
     agents: snapshot.agents.map(agent => ({ ...agent, role: mergedNodes.find((node: any) => node.id === agent.id)?.role || agent.role })),
-    probes: snapshot.probes,
+    probes: snapshot.probes.map(p => ({ ...p, managed: p.source !== "native-rule" && snapshot.services.some(s => number(s.id) === number(p.serviceId)
+      && exclusiveTopologyService(s, userId, number(p.hostId))), measurement: withoutRows(p.measurement),
+      ruleMeasurements: p.ruleMeasurements?.map(withoutRows) })),
     topology,
+    native: { version: "0.5.0", generatedAt: Math.floor(Date.now() / 1000), links,
+      ruleTraffic: snapshot.ruleTraffic, hostTraffic: snapshot.hostTraffic,
+      coverage: { runtimeRules: snapshot.nativeProbes.reduce((sum,p) => sum + p.ruleIds.length, 0), endpoints: snapshot.nativeProbes.length,
+        ruleEdges: snapshot.edges.length, boundNativeEdges: snapshot.edges.filter(e => String(e.probeKey || "").startsWith("fx-rule-")).length } },
   };
 }
 
@@ -467,83 +549,43 @@ function probeBucketSeconds(hours: number) {
   return 300;
 }
 
-function buildProbeJson2(snapshot: ProbeSnapshot, series: any[], contexts: string, hours: number) {
-  const wantTcp = contexts.includes("portcheck.status") || contexts.includes("portcheck.latency");
-  const wantPackets = contexts.includes("ping.host_packets");
-  const wantRtt = contexts.includes("ping.host_rtt");
-  const columns: Array<{ label: string; serviceId: number; hostId: number; kind: string }> = [];
+function buildProbeJson2(snapshot: ProbeSnapshot, series: any[], contexts: string, hours: number, ruleRows: any[]) {
   const labels = ["time"];
-  for (const service of snapshot.services) {
-    if (service.isEnabled === false || (service.method !== "tcping" && service.method !== "ping")) continue;
-    for (const host of snapshot.hosts) {
-      const hostId = number(host.id);
-      if (!hostId || !serviceAppliesToHost(service, hostId)) continue;
-      const key = serviceKey(number(service.id), hostId);
-      const port = Math.max(1, number(service.targetPort, 1));
-      const target = `t${number(service.id)}`;
-      if (service.method === "tcping" && wantTcp) {
-        const suffix = `@${hostId}`;
-        const base = `portcheck_${key}.port_${port}_status${suffix}`;
-        labels.push(`success,${base}`);
-        columns.push({ label: labels[labels.length - 1], serviceId: number(service.id), hostId, kind: "success" });
-        labels.push(`timeout,${base}`);
-        columns.push({ label: labels[labels.length - 1], serviceId: number(service.id), hostId, kind: "timeout" });
-        labels.push(`failed,${base}`);
-        columns.push({ label: labels[labels.length - 1], serviceId: number(service.id), hostId, kind: "failed" });
-        const latency = `time,portcheck_${key}.port_${port}_connection_latency${suffix}`;
-        labels.push(latency);
-        columns.push({ label: latency, serviceId: number(service.id), hostId, kind: "latency" });
-      } else if (service.method === "ping") {
-        if (wantPackets) {
-          const sent = `sent,ping_${key}.host_packets_${target}@${hostId}`;
-          labels.push(sent);
-          columns.push({ label: sent, serviceId: number(service.id), hostId, kind: "sent" });
-          const received = `received,ping_${key}.host_packets_${target}@${hostId}`;
-          labels.push(received);
-          columns.push({ label: received, serviceId: number(service.id), hostId, kind: "received" });
-        }
-        if (wantRtt) {
-          const avg = `avg,ping_${key}.host_rtt_${target}@${hostId}`;
-          labels.push(avg);
-          columns.push({ label: avg, serviceId: number(service.id), hostId, kind: "latency" });
-        }
-      }
+  const columns: Array<{key: string; kind: string}> = [];
+  const rowsByKey = new Map<string, any[]>();
+  const wantTcp = contexts.includes("portcheck."), wantPackets = contexts.includes("ping.host_packets"), wantRtt = contexts.includes("ping.host_rtt");
+  for (const p of snapshot.probes) {
+    if (p.method !== "tcping" && p.method !== "ping") continue;
+    let rows: any[];
+    if (p.source === "native-rule") {
+      const rule = p.rules.find((r: any) => r.id === p.measurementRuleId);
+      rows = ruleRows.filter(r => number(r.ruleId) === p.measurementRuleId && number(r.hostId) === p.hostId && unixSeconds(r.recordedAt) >= rule.since);
+    } else {
+      const service = snapshot.services.find(s => number(s.id) === number(p.serviceId));
+      // No protocol can be retrospectively assigned to an unversioned edit.
+      rows = seconds(service.updatedAt) > seconds(service.createdAt) ? [] : series.filter(r => number(r.serviceId) === p.serviceId && number(r.hostId) === p.hostId);
+    }
+    rowsByKey.set(p.key, rows.filter(validProbeObservation));
+    const add = (label: string, kind: string) => {labels.push(label);columns.push({key:p.key,kind});};
+    if (p.method === "tcping" && wantTcp) {
+      const base = `portcheck_${p.key}.port_${p.targetPort}_status@${p.hostId}`;
+      for (const kind of ["success","timeout","failed"]) add(`${kind},${base}`,kind);
+      add(`time,portcheck_${p.key}.port_${p.targetPort}_connection_latency@${p.hostId}`,"latency");
+    } else if (p.method === "ping") {
+      if (wantPackets) {add(`sent,ping_${p.key}.host_packets_t${p.serviceId}@${p.hostId}`,"sent");add(`received,ping_${p.key}.host_packets_t${p.serviceId}@${p.hostId}`,"received");}
+      if (wantRtt) add(`avg,ping_${p.key}.host_rtt_t${p.serviceId}@${p.hostId}`,"latency");
     }
   }
-
-  const relevantPairs = new Set(columns.map((column) => `${column.serviceId}:${column.hostId}`));
-  const relevantSeries = series.filter((row: any) => relevantPairs.has(`${number(row.serviceId)}:${number(row.hostId)}`));
-  const seriesByKey = new Map<string, any>();
-  for (const row of relevantSeries) {
-    const key = `${number(row.serviceId)}:${number(row.hostId)}:${unixSeconds(row.recordedAt)}`;
-    seriesByKey.set(key, row);
-  }
-  const times = Array.from(new Set(relevantSeries.map((row: any) => unixSeconds(row.recordedAt)).filter((value: number) => value > 0))).sort((a, b) => a - b);
-  const data = times.map((time) => {
-    const values: Array<number | null> = [time];
-    for (const column of columns) {
-      const row = seriesByKey.get(`${column.serviceId}:${column.hostId}:${time}`);
-      if (!row) { values.push(null); continue; }
-      const count = Math.max(0, number(row.probeCount));
-      const successes = Math.max(0, Math.min(count, number(row.probeSuccesses)));
-      if (count <= 0) values.push(null);
-      else if (column.kind === "success") values.push(successes);
-      else if (column.kind === "timeout") values.push(count - successes);
-      else if (column.kind === "failed") values.push(0);
-      else if (column.kind === "sent") values.push(count);
-      else if (column.kind === "received") values.push(successes);
-      else values.push(row.latencyMs == null ? null : number(row.latencyMs));
-    }
-    return values;
-  });
-
-  const nodeMap: Record<string, string> = {};
-  for (const [hostId, name] of snapshot.hostNameById) nodeMap[String(hostId)] = name;
-  return {
-    result: { labels, data },
-    view: { update_every: probeBucketSeconds(hours), dimensions: { names: labels } },
-    nodes: nodeMap,
-  };
+  const observations = new Map<string, any>();
+  const times = new Set<number>();
+  for (const [key,rows] of rowsByKey) for (const row of rows) {const at=unixSeconds(row.recordedAt);times.add(at);observations.set(`${key}:${at}`,row);}
+  const data = [...times].sort((a,b)=>a-b).map(at => [at,...columns.map(c=>{
+    const row=observations.get(`${c.key}:${at}`);if(!row) return null;
+    const n=Math.max(0,number(row.probeCount)),ok=Math.max(0,Math.min(n,number(row.probeSuccesses)));
+    if(!n)return null;
+    return c.kind==="success" || c.kind==="received" ? ok : c.kind==="timeout" ? n-ok : c.kind==="failed" ? 0 : c.kind==="sent" ? n : ok>0 && row.latencyMs!=null ? number(row.latencyMs) : null;
+  })]);
+  return {result:{labels,data},view:{update_every:probeBucketSeconds(hours),dimensions:{names:labels}},nodes:Object.fromEntries(snapshot.hostNameById)};
 }
 
 async function buildTrafficJson2(snapshot: ProbeSnapshot, afterSeconds: number) {
@@ -552,7 +594,15 @@ async function buildTrafficJson2(snapshot: ProbeSnapshot, afterSeconds: number) 
   }
   const bucketSeconds = bucketSecondsForRange(afterSeconds);
   const since = new Date(Date.now() - afterSeconds * 1000);
-  const samples = await db.getTrafficHistorySamplesByRuleIds(snapshot.ruleIds, since, bucketSeconds);
+  const rawSamples = await readFxMonitorRows("traffic_stats", snapshot.runtimeRules, Math.floor(since.getTime()/1000), 10000);
+  const aggregated = new Map<string, any>();
+  for (const row of rawSamples) {
+    const at = Math.floor(number(row.recordedAt)/bucketSeconds)*bucketSeconds;
+    const key = `${row.ruleId}:${row.hostId}:${at}`;
+    const sample = aggregated.get(key) || {ruleId:number(row.ruleId),hostId:number(row.hostId),recordedAt:at,bytesIn:0,bytesOut:0};
+    sample.bytesIn+=Math.max(0,number(row.bytesIn));sample.bytesOut+=Math.max(0,number(row.bytesOut));aggregated.set(key,sample);
+  }
+  const samples = [...aggregated.values()];
   const pairMap = new Map<string, { ruleId: number; hostId: number }>();
   for (const row of samples) {
     const key = `${number(row.ruleId)}:${number(row.hostId)}`;
@@ -634,8 +684,8 @@ function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {
   };
 }
 
-async function requirePanelAdmin(req: Request, res: Response) {
-  const context = await createContext({ req, res } as any);
+async function requirePanelAdmin(req: Request, res: Response, resolveContext = createContext) {
+  const context = await resolveContext({ req, res } as any);
   if (!context.user) {
     res.status(401).json({ ok: false, error: "请先登录 ForwardX 管理面板" });
     return null;
@@ -652,18 +702,20 @@ function noStore(res: Response) {
   res.setHeader("X-Content-Type-Options", "nosniff");
 }
 
-export function registerFxTopoCompatibilityRoutes(app: Express) {
+export function registerFxTopoCompatibilityRoutes(app: Express, resolveContext = createContext) {
   app.get("/api/probes/meta", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
-    const meta = await buildMetaResponse();
+    const user = await requirePanelAdmin(req, res, resolveContext);
+    if (!user) return;
+    const meta = await buildMetaResponse(number(user.id));
     res.json(meta);
   }));
 
   app.get("/api/probes", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
-    const meta = await buildMetaResponse();
+    const user = await requirePanelAdmin(req, res, resolveContext);
+    if (!user) return;
+    const meta = await buildMetaResponse(number(user.id));
     res.json({
       ok: true,
       agents: meta.agents,
@@ -674,20 +726,21 @@ export function registerFxTopoCompatibilityRoutes(app: Express) {
 
   app.get("/api/probes/agents", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
-    const meta = await buildMetaResponse();
+    const user = await requirePanelAdmin(req, res, resolveContext);
+    if (!user) return;
+    const meta = await buildMetaResponse(number(user.id));
     res.json({ ok: true, agents: meta.agents });
   }));
 
   app.get("/api/probes/settings", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     res.json({ ok: true, settings: { allowPrivateIps: false } });
   }));
 
   app.post("/api/probes/topology", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     const layout = layoutBody(req);
     const serialized = JSON.stringify(layout);
     if (Buffer.byteLength(serialized, "utf8") > 256 * 1024) {
@@ -700,14 +753,14 @@ export function registerFxTopoCompatibilityRoutes(app: Express) {
 
   app.delete("/api/probes/topology", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     await db.setSetting(LAYOUT_SETTING_KEY, JSON.stringify({ nodes: [], settings: {} }));
     res.json({ ok: true });
   }));
 
   app.post("/api/probes/settings", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     // ForwardX applies its own native target validation; the original project's
     // private-IP toggle is intentionally not allowed to weaken that policy.
     res.json({ ok: true, settings: { allowPrivateIps: false } });
@@ -715,117 +768,63 @@ export function registerFxTopoCompatibilityRoutes(app: Express) {
 
   app.post("/api/probes/sync", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     res.json({ ok: true, message: "探针配置由 ForwardX 原生服务管理，无需额外 Agent 同步。" });
   }));
 
   app.post("/api/probes/traffic/reset", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     res.status(409).json({ ok: false, error: "ForwardX 累计流量由主面板管理，不能从拓扑页面清零。" });
   }));
 
   app.post("/api/probes/agents", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     res.status(409).json({ ok: false, error: "主机来自 ForwardX，请在主机管理中新增，不需要安装第二套 Agent。" });
   }));
 
   app.post("/api/probes/agents/:id", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     res.status(409).json({ ok: false, error: "主机信息由 ForwardX 主机管理维护。" });
   }));
 
   app.delete("/api/probes/agents/:id", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     res.status(409).json({ ok: false, error: "不能从拓扑插件删除 ForwardX 主机。" });
   }));
 
-  // Create a single-host native probe through the same validated mutation
-  // used by ForwardX itself. Never edit/delete shared probes from this API.
-  app.post("/api/probes", asyncRoute(async (req, res) => {
+  const sameOriginWrite = (req: Request) => {
+    const origin=req.get("origin"),site=req.get("sec-fetch-site");
+    let same=false;try {same=!!origin && new URL(origin).origin===`${req.protocol}://${req.get("host")}`;}catch{}
+    return !!req.is("application/json") && (site ? site==="same-origin" : same);
+  };
+  app.post("/api/probes", asyncRoute(async(req,res)=>{
     noStore(res);
-    const ctx = await createContext({ req, res } as any);
-    if (!ctx.user || ctx.user.role !== "admin") {
-      res.status(ctx.user ? 403 : 401).json({ ok: false, error: "需要 ForwardX 管理员权限" });
-      return;
-    }
-    const origin = req.get("origin");
-    const fetchSite = req.get("sec-fetch-site");
-    let sameOrigin = false;
-    try { sameOrigin = Boolean(origin && new URL(origin).host === req.get("host")); } catch {}
-    if (!req.is("application/json") || (fetchSite ? fetchSite !== "same-origin" : !sameOrigin)) {
-      res.status(403).json({ ok: false, error: "仅允许从当前 ForwardX 页面添加探测" });
-      return;
-    }
-    const body = req.body && typeof req.body === "object" ? req.body : {};
-    if (/^fx-svc-/.test(text(body.key))) {
-      res.status(409).json({ ok: false, error: "已有探针的修改请使用 ForwardX 原生探针管理。" });
-      return;
-    }
-    const sourceId = number(text(body.agent).match(/^host-(\d+)$/)?.[1]);
-    const targetId = number(text(body.targetNodeId).match(/^host-(\d+)$/)?.[1]);
-    const hosts = await db.getHostOptions();
-    const source = hosts.find((host: any) => number(host.id) === sourceId);
-    const target = hosts.find((host: any) => number(host.id) === targetId);
-    const targetIp = text(body.host, 253);
-    const mode = text(body.mode);
-    const port = number(body.port);
-    if (!source || !target || sourceId === targetId ||
-        !hostAddressCandidates(target).includes(normalizeAddress(targetIp)) ||
-        !["icmp", "tcp_only"].includes(mode) ||
-        (mode === "tcp_only" && (!Number.isInteger(port) || port < 1 || port > 65535))) {
-      res.status(400).json({ ok: false, error: "请连接两台不同的 ForwardX 主机，使用目标主机真实地址，并选择仅 ICMP Ping 或仅 TCP（填写实际监听端口）。" });
-      return;
-    }
-    const method = mode === "icmp" ? "ping" : "tcping";
-    const existing = (await db.getHostProbeServices()).find((service: any) =>
-      serviceAppliesToHost(service, sourceId) && service.method === method &&
-      normalizeAddress(service.targetIp) === normalizeAddress(targetIp) &&
-      (method === "ping" || number(service.targetPort) === port));
-    const caller = hostsRouter.createCaller(ctx);
-    let serviceId: number;
+    const ctx=await resolveContext({req,res} as any);
+    if(!ctx.user || ctx.user.role!=="admin") {res.status(ctx.user?403:401).json({ok:false,error:"需要ForwardX管理员权限"});return;}
+    if(!sameOriginWrite(req)) {res.status(403).json({ok:false,error:"仅允许当前ForwardX页面管理探针"});return;}
     try {
-      if (existing) serviceId = number(existing.id);
-      else {
-        const created = await caller.createProbeService({
-          name: TOPO_PROBE_PREFIX + text(target.name || targetIp, 96),
-          method, targetIp, targetPort: method === "ping" ? null : port,
-          hostScope: "specific", hostIds: [sourceId], intervalSeconds: 30,
-          isEnabled: true,
-        });
-        serviceId = number(created.id);
-      }
-    } catch (error) {
-      res.status(400).json({ ok: false, error: error instanceof Error ? error.message : "ForwardX 原生探针创建失败" });
-      return;
-    }
-    if (!serviceId) {
-      res.status(500).json({ ok: false, error: "未取得 ForwardX 探针 ID" });
-      return;
-    }
-    snapshotCache = null;
-    seriesCache.clear();
-    res.json({ ok: true, probe: {
-      key: serviceKey(serviceId, sourceId), agent: "host-" + sourceId,
-      name: text(target.name || targetIp, 64), host: targetIp,
-      port: method === "ping" ? null : port, mode, enabled: true,
-      interval: existing ? number(existing.intervalSeconds, 30) : 30,
-      serviceId, hostId: sourceId, targetNodeId: "host-" + targetId,
-    } });
+      const result=await manageFxProbe(ctx,req.body||{},(host,target)=>hostAddressCandidates(host).includes(address(target))
+        || DEFAULT_NODE_ALIASES.some(a=>a.addresses.map(address).includes(address(target))
+          && (address(a.hostName)===address(host.name) || address(a.name)===address(host.name))));
+      snapshotCache=null;seriesCache.clear();res.json(result);
+    } catch(error) {res.status(error instanceof FxProbeError?error.status:400).json({ok:false,error:error instanceof Error?error.message:"原生探针操作失败"});}
   }));
-
-  app.delete("/api/probes/:key", asyncRoute(async (req, res) => {
+  app.delete("/api/probes/:key",asyncRoute(async(req,res)=>{
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
-    res.status(409).json({ ok: false, error: "请在 ForwardX 原生探针页面删除探针，避免影响其他关联主机。" });
+    const ctx=await resolveContext({req,res} as any);
+    if(!ctx.user||ctx.user.role!=="admin") {res.status(ctx.user?403:401).json({ok:false,error:"需要ForwardX管理员权限"});return;}
+    if(!sameOriginWrite(req)) {res.status(403).json({ok:false,error:"仅允许当前ForwardX页面管理探针"});return;}
+    try {const result=await disableFxProbe(ctx,String(req.params.key),req.body?.configFingerprint);snapshotCache=null;seriesCache.clear();res.json(result);}
+    catch(error) {res.status(error instanceof FxProbeError?error.status:400).json({ok:false,error:error instanceof Error?error.message:"原生探针停用失败"});}
   }));
 
   app.get("/api/v3/data", asyncRoute(async (req, res) => {
     noStore(res);
-    if (!await requirePanelAdmin(req, res)) return;
+    if (!await requirePanelAdmin(req, res, resolveContext)) return;
     const contexts = text(req.query.contexts, 512);
     const afterSeconds = requestAfterSeconds(req);
     if (contexts.includes("tunnel.traffic")) {
@@ -837,6 +836,7 @@ export function registerFxTopoCompatibilityRoutes(app: Express) {
     const hours = Math.max(0.5, Math.min(24, afterSeconds / 3600));
     const serviceIds = snapshot.services.map((service: any) => number(service.id)).filter((id: number) => id > 0);
     const series = await getProbeSeries(hours, serviceIds);
-    res.json(buildProbeJson2(snapshot, series, contexts, hours));
+    const ruleRows = await readFxMonitorRows("tcping_stats", snapshot.nativeProbes.flatMap(p => p.rules.map((r: any) => ({...r,updatedAt:new Date(r.since*1000)}))), Math.floor(Date.now()/1000)-afterSeconds, 10000);
+    res.json(buildProbeJson2(snapshot, series, contexts, hours, ruleRows));
   }));
 }
