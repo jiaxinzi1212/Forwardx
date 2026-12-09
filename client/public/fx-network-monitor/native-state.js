@@ -89,9 +89,9 @@
     return row && Number.isFinite(row.inKbps) && Number.isFinite(row.outKbps) && age(native,row.latestAt,now)<=90 ? {...row,totalKbps:row.inKbps+row.outKbps} : null;
   }
   function globalTraffic(nodes,native,now) {
-    const ids=[...new Set(nodes.map(n=>Number(String(n.id).match(/^host-(\d+)$/)?.[1])).filter(Boolean))];
-    const selected=nodes.filter(n=>n.role==='entry' && ids.includes(Number(String(n.id).slice(5))));
-    const hosts=[...new Set((selected.length?selected:nodes.filter(n=>/^host-\d+$/.test(n.id))).map(n=>Number(n.id.slice(5))))];
+    const managed=nodes.filter(n=>/^host-\d+$/.test(n.id));
+    const selected=managed.filter(n=>n.role==='entry');
+    const hosts=[...new Set((selected.length?selected:managed).map(n=>Number(n.id.slice(5))))];
     const rows=hosts.map(id=>trafficReading('HOST@'+id,native,now)).filter(Boolean);
     return {inKbps:rows.length?rows.reduce((n,r)=>n+r.inKbps,0):null,outKbps:rows.length?rows.reduce((n,r)=>n+r.outKbps,0):null,
       fresh:rows.length,total:hosts.length,scope:selected.length?'当前拓扑入口主机整机合计':'当前拓扑已管理主机整机合计',

@@ -54,6 +54,8 @@ test("homepage host rates deduplicate hosts and exclude rule and reference sums"
   assert.equal(r.inKbps,100);assert.equal(r.outKbps,200);assert.equal(r.total,1);assert.equal(r.fresh,1);
   const stale=ui.globalTraffic([{id:"host-2",role:"entry"}],native,now*1000);
   assert.equal(stale.inKbps,null);assert.equal(stale.fresh,0);assert.equal(stale.total,1);
+  const visual=ui.globalTraffic([{id:"n-1232",role:"entry"},{id:"host-1",role:"exit"},{id:"host-2",role:"exit"}],native,now*1000);
+  assert.equal(visual.inKbps,100);assert.equal(visual.total,2);assert.match(visual.scope,/已管理主机/);
 });
 test("multiple exact rule streams sum only distinct IDs and expose an explicit aggregate key",()=>{
   const r=ui.edgeTraffic([{trafficKeys:[sources[0].key,sources[1].key,sources[0].key]}],native,now*1000);
