@@ -174,6 +174,7 @@ function mergeSavedLayout(nodes: any[], settings: any, saved: any) {
     if (typeof previous.y === "number" && Number.isFinite(previous.y)) merged.y = previous.y;
     if (typeof previous.name === "string" && previous.name.trim()) merged.name = text(previous.name, 64);
     if (typeof previous.flag === "string" && previous.flag.trim()) merged.flag = text(previous.flag, 8);
+    if (["user", "entry", "relay", "exit"].includes(previous.role)) merged.role = previous.role;
     if (typeof previous.subtitle === "string") merged.subtitle = text(previous.subtitle, 96);
     return merged;
   });
@@ -225,7 +226,7 @@ async function loadSnapshot(): Promise<ProbeSnapshot> {
         id,
         name,
         flag: flagFromHost(host, name),
-        role: roleFromModel(node.role),
+        role: /^(?:马来[-·\s]*)?EVOXT$/i.test(name) ? "entry" : roleFromModel(node.role),
         subtitle: text(node.address || (host ? host.ip : ""), 96),
         trafficHost: host ? name : "__none__",
         address: text(node.address || host?.ip || "", 255),
@@ -377,7 +378,12 @@ async function buildMetaResponse() {
   // A manually drawn probe is a monitoring link, never a forwarding rule.
   // Keep native rule traffic bindings, and persist only links backed by a
   // real ForwardX probe between the same two managed hosts.
-  const edges = snapshot.edges.map(edge => ({ ...edge }));
+  const hiddenProbes = Array.isArray(saved.hiddenProbes) ? saved.hiddenProbes : [];
+  const hiddenPairs = Array.isArray(saved.hiddenPairs) ? saved.hiddenPairs : [];
+  const hiddenProbeSet = new Set(hiddenProbes);
+  const hiddenPairSet = new Set(hiddenPairs);
+  const isHidden = (edge: any) => hiddenPairSet.has(edge.from + "->" + edge.to) || (edge.probeKey && hiddenProbeSet.has(edge.probeKey));
+  const edges = snapshot.edges.filter(edge => !isHidden(edge)).map(edge => ({ ...edge }));
   const validNodes = new Set(mergedNodes.map((node: any) => node.id));
   const savedEdges = Array.isArray(saved.edges) ? saved.edges : [];
   for (const probe of snapshot.probes) {
@@ -386,6 +392,7 @@ async function buildMetaResponse() {
     const savedLink = savedEdges.find((edge: any) => edge.probeKey === probe.key &&
       edge.from === probe.agent && edge.to === probe.targetNodeId);
     if (!probe.topologyCreated && !savedLink) continue;
+    if (isHidden({ from: probe.agent, to: probe.targetNodeId, probeKey: probe.key })) continue;
     if (edges.some(edge => edge.probeKey === probe.key && edge.from === probe.agent && edge.to === probe.targetNodeId)) continue;
     const emptyRule = edges.find(edge => !edge.probeKey && edge.from === probe.agent && edge.to === probe.targetNodeId);
     if (emptyRule) {
@@ -399,10 +406,12 @@ async function buildMetaResponse() {
     version: 2,
     nodes: mergedNodes,
     edges,
+    hiddenProbes,
+    hiddenPairs,
     settings: { autoDiscover: true, ...(saved.settings && typeof saved.settings === "object" ? saved.settings : {}) },
   };
   return {
-    agents: snapshot.agents,
+    agents: snapshot.agents.map(agent => ({ ...agent, role: mergedNodes.find((node: any) => node.id === agent.id)?.role || agent.role })),
     probes: snapshot.probes,
     topology,
   };
@@ -565,6 +574,7 @@ function layoutBody(req: Request) {
     if (Number.isFinite(Number(node.y))) result.y = Math.max(-20_000, Math.min(20_000, Number(node.y)));
     if (typeof node.name === "string") result.name = text(node.name, 64);
     if (typeof node.flag === "string") result.flag = text(node.flag, 8);
+    if (["user", "entry", "relay", "exit"].includes(node.role)) result.role = node.role;
     if (typeof node.subtitle === "string") result.subtitle = text(node.subtitle, 96);
     return [result];
   });
@@ -575,7 +585,9 @@ function layoutBody(req: Request) {
     if (!/^fx-svc-\d+-h\d+$/.test(probeKey) || !/^host-\d+$/.test(from) || !/^host-\d+$/.test(to) || from === to) return [];
     return [{ probeKey, from, to }];
   });
-  return { nodes, edges, settings };
+  const hiddenProbes = Array.isArray(body.hiddenProbes) ? Array.from(new Set(body.hiddenProbes.slice(0, 512).map((key: unknown) => text(key, 64)).filter((key: string) => /^[A-Za-z0-9._-]+$/.test(key)))) : [];
+  const hiddenPairs = Array.isArray(body.hiddenPairs) ? Array.from(new Set(body.hiddenPairs.slice(0, 512).map((pair: unknown) => text(pair, 130)).filter((pair: string) => /^[A-Za-z0-9._-]{1,64}->[A-Za-z0-9._-]{1,64}$/.test(pair)))) : [];
+  return { nodes, edges, settings, hiddenProbes, hiddenPairs };
 }
 
 function asyncRoute(handler: (req: Request, res: Response) => Promise<void>) {

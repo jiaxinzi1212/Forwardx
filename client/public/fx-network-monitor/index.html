@@ -1408,7 +1408,8 @@
     const hiddenProbes = Array.isArray(parsed.hiddenProbes)
       ? parsed.hiddenProbes.slice(0, 128).map(k => cleanText(k, 64)).filter(k => SAFE_ID_RE.test(k))
       : [];
-    return {version: 2, settings, nodes, edges, hiddenProbes};
+    const hiddenPairs = Array.isArray(parsed.hiddenPairs) ? [...new Set(parsed.hiddenPairs.slice(0, 512).filter(p => typeof p === "string" && /^[A-Za-z0-9._-]{1,64}->[A-Za-z0-9._-]{1,64}$/.test(p)))] : [];
+    return {version: 2, settings, nodes, edges, hiddenProbes, ...(forwardxEmbed ? {hiddenPairs} : {})};
   }
 
   let hashPreviewMode = false;
@@ -1452,10 +1453,11 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  let topoSaveTimer = null, topoSavePending = false, lastServerTopoSig = '';
+  let topoSaveTimer = null, topoSavePending = false, lastServerTopoSig = '', topologyEditGeneration = 0;
   function pushTopologyToServer() {
     if (!isAdminUnlocked() || standalone || demoMode || hashPreviewMode || !probeMgr.token) return;
     topoSavePending = true;
+    const generation = ++topologyEditGeneration;
     clearTimeout(topoSaveTimer);
     topoSaveTimer = setTimeout(async () => {
       try {
@@ -1465,8 +1467,8 @@
         const res = await fetch('/api/probes/topology', {
           method:'POST', headers:{'Content-Type':'application/json', ...apiAuthHeaders()}, body:payload
         });
-        if (res.ok) lastServerTopoSig = payload;
-      } catch {} finally { topoSavePending = false; }
+        if (res.ok && generation === topologyEditGeneration) lastServerTopoSig = payload;
+      } catch {} finally { if (generation === topologyEditGeneration) topoSavePending = false; }
     }, 300);
   }
   function saveConfig(syncServer = true) {
@@ -1579,6 +1581,7 @@
   async function fetchServerMeta() {
     if (standalone || demoMode || metaInFlight) return;
     metaInFlight = true;
+    const generation = topologyEditGeneration;
     try {
       const res = await fetch('/api/probes/meta', {cache:'no-store'});
       if (!res.ok) return;
@@ -1596,7 +1599,7 @@
       serverMeta.probes = new Map((data.probes || []).map(p => [p.key, p]));
       let topoChanged = false;
       const hasHashCfg = /(?:^#|&)cfg=[A-Za-z0-9_-]+/.test(location.hash || '');
-      if (data.topology && !hasHashCfg && !topoSavePending) {
+      if (data.topology && !hasHashCfg && !topoSavePending && generation === topologyEditGeneration) {
         const srvTopo = normalizeConfig(data.topology);
         if (srvTopo) {
           const srvSig = JSON.stringify(srvTopo);
@@ -1739,10 +1742,12 @@
         const ag = serverMeta.agents.find(a => a.id === sm.agent) || defAg || inferEntryFromHost(sm.agent) || {id:sm.agent, name:sm.agent};
         const agRole = ag.role || defAg?.role || 'entry';
         const agentId = ensureAutoNode(sm.agent, ag.name || sm.agent, ag.flag || defAg?.flag || 'CN', agRole, defAg?.subtitle || ROLE_LABELS[agRole] || '入口');
-        const peerId = ensureAutoNode('auto-meta-' + key, sm.name, sm.flag || 'CN', sm.role || 'user', `${ROLE_LABELS[sm.role] || '用户'} · ${sm.ipMask || ''}`);
+        const managedTarget = forwardxEmbed && sm.targetNodeId ? findNode(n => n.id === sm.targetNodeId) : null;
+        const peerId = managedTarget?.id || ensureAutoNode('auto-meta-' + key, sm.name, sm.flag || 'CN', sm.role || 'user', `${ROLE_LABELS[sm.role] || '用户'} · ${sm.ipMask || ''}`);
         const agentNodeRole = findNode(n => n.id === agentId)?.role || agRole;
-        const rev = isReverseProbeDir(agentNodeRole, sm.role || 'user');
-        autoEdges.push({id:'auto-edge-' + key, from:rev ? peerId : agentId, to:rev ? agentId : peerId, probeKey:key, ipMask:sm.ipMask || '自动识别', auto:true});
+        const rev = !managedTarget && isReverseProbeDir(agentNodeRole, sm.role || 'user');
+        const from = rev ? peerId : agentId, to = rev ? agentId : peerId;
+        if (from !== to && (!forwardxEmbed || !(config.hiddenPairs || []).includes(from + "->" + to))) autoEdges.push({id:'auto-edge-' + key, from, to, probeKey:key, ipMask:sm.ipMask || '自动识别', auto:true});
         continue;
       }
       const parts = key.split('-').filter(Boolean);
@@ -1772,6 +1777,13 @@
     return pruned;
   }
 
+  function hideForwardxEdge(edge) {
+    if (!forwardxEmbed || !edge) return;
+    const pair = edge.from + "->" + edge.to;
+    config.hiddenPairs = [...new Set([...(config.hiddenPairs || []), pair])];
+    if (edge.probeKey) config.hiddenProbes = [...new Set([...(config.hiddenProbes || []), edge.probeKey])];
+  }
+
   function getActiveGraph() {
     const allNodes = [...config.nodes, ...autoNodes];
     const allEdges = [...config.edges, ...autoEdges];
@@ -1779,6 +1791,7 @@
     const nodeIds = new Set(allNodes.map(n => n.id));
     const visibleEdges = allEdges.filter(e => {
       if (!nodeIds.has(e.from) || !nodeIds.has(e.to)) return false;
+      if (forwardxEmbed && ((config.hiddenPairs || []).includes(e.from + "->" + e.to) || (e.probeKey && (config.hiddenProbes || []).includes(e.probeKey)))) return false;
       if (!e.probeKey) return true; // static topology hop
       if (hideRemoved && !discoveredKeys.has(e.probeKey)) return false;
       return true;
@@ -2478,10 +2491,16 @@
       if (rank.has(id)) return rank.get(id);
       if (visiting.has(id)) return 0;
       visiting.add(id);
+      const node = nodes.find(n => n.id === id);
+      // In ForwardX, a monitoring probe can point backwards. It must not
+      // turn an explicitly classified entry into a downstream destination.
+      if (forwardxEmbed && node?.role === "entry") {
+        const entryRank = hasUsers ? 1 : 0;
+        visiting.delete(id); rank.set(id, entryRank); return entryRank;
+      }
       const parents = inMap.get(id) || [];
       let r = 0;
       for (const p of parents) r = Math.max(r, getRank(p) + 1);
-      const node = nodes.find(n => n.id === id);
       if (node?.role === 'entry' && hasUsers) r = Math.max(r, 1);
       if (!parents.length && node?.role === 'exit' && nodes.some(n => n.role === 'entry')) r = hasUsers ? 2 : 1;
       visiting.delete(id);
@@ -4090,6 +4109,10 @@
       if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
       const p = data.probe || payload;
       const agentId = p.agent;
+      if (forwardxEmbed && uiMeta.targetNodeId) {
+        config.hiddenPairs = (config.hiddenPairs || []).filter(pair => pair !== agentId + '->' + uiMeta.targetNodeId);
+        config.hiddenProbes = (config.hiddenProbes || []).filter(key => key !== p.key);
+      }
       const agMeta = probeMgr.agents.find(a => a.id === agentId) || serverMeta.agents.find(a => a.id === agentId);
       const existingEdge = config.edges.find(e => e.probeKey === p.key) || (forwardxEmbed && uiMeta.targetNodeId ? config.edges.find(e => !e.probeKey && e.from === agentId && e.to === uiMeta.targetNodeId) : null);
       let agentNode = config.nodes.find(n => n.id === agentId)
@@ -4665,6 +4688,7 @@
         ...(trafficHost ? {trafficHost} : {})
       };
       if (!payload.name) return;
+      if (forwardxEmbed && prevNode && prevNode.role !== payload.role) { delete payload.x; delete payload.y; }
       const idx = config.nodes.findIndex(n => n.id === id);
       if (idx >= 0) config.nodes[idx] = payload; else config.nodes.push(payload);
       saveConfig(); editingItem = null;
@@ -4747,6 +4771,7 @@
       if (e) { editingItem = {kind:'edge', data:{...e}}; renderEditor(); }
     });
     host.querySelectorAll('[data-del-edge]').forEach(btn => btn.onclick = () => {
+      hideForwardxEdge([...config.edges, ...autoEdges].find(e => e.id === btn.dataset.delEdge));
       config.edges = config.edges.filter(e => e.id !== btn.dataset.delEdge);
       saveConfig(); syncDiscoveredProbes(discoveredKeys); renderEditor(); renderAll(true);
     });
@@ -5477,7 +5502,9 @@
       if (target) {
         target.name = String(fd.get('name')).trim() || target.name;
         target.flag = String(fd.get('flag'));
-        target.role = String(fd.get('role'));
+        const newRole = String(fd.get('role'));
+        if (forwardxEmbed && target.role !== newRole) { delete target.x; delete target.y; }
+        target.role = newRole;
         target.subtitle = String(fd.get('subtitle')).trim();
         const th = String(fd.get('trafficHost') || '').trim();
         if (th) target.trafficHost = th; else delete target.trafficHost;
@@ -5517,6 +5544,7 @@
     byId('pop-cut-edge').onclick = () => {
       config.hiddenProbes = config.hiddenProbes || [];
       for (const item of list) {
+        hideForwardxEdge(item);
         if (item.probeKey && !config.hiddenProbes.includes(item.probeKey)) config.hiddenProbes.push(item.probeKey);
         config.edges = config.edges.filter(x => x.id !== item.id);
       }
